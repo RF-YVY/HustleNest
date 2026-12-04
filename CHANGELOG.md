@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## v4.3.2 — December 4, 2026
+
+- Fixed quote PDFs so they show the order's Required Deposit when the amount is greater than zero and **Show required deposit on invoices and quotes** is enabled under **Settings → Invoice Presentation**. The deposit is displayed above Balance Due.
+
 ## v4.3.1 — December 4, 2026
 
 - Fixed Invoice Presentation and Invoice Payment Methods saves so edits persist independently. Each module shows its own save result, and saving one module preserves drafts in the other.

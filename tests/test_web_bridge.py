@@ -1120,31 +1120,41 @@ class OrdersBridgeTests(unittest.TestCase):
             self.application.dispatch("PUT", "/api/settings", invoice_changes)
         self.assertEqual(conflict.exception.code, "settings_conflict")
 
-    def test_invoice_export_displays_required_deposit_when_enabled(self) -> None:
+    def test_invoice_and_quote_exports_displays_required_deposit_when_enabled(self) -> None:
         with create_connection() as connection:
-            connection.execute("INSERT INTO order_workflow (order_id, deposit_required) VALUES (?, ?)", (self.order_id, 5.25))
+            connection.execute("INSERT INTO order_workflow (order_id) VALUES (?)", (self.order_id,))
             connection.commit()
         route = f"/api/orders/{self.order_id}/invoice"
 
         def write_stub_pdf(_html, path):
             path.write_bytes(b"%PDF")
 
-        with patch.object(order_service, "_write_pdf_from_html", side_effect=write_stub_pdf) as render:
-            self.application.dispatch("GET", route)
-            hidden = render.call_args.args[0]
-            self.assertNotIn("Required Deposit", hidden)
-            settings_repository.set_setting("invoice_show_required_deposit", "1")
-            self.application.dispatch("GET", route)
-            visible = render.call_args.args[0]
-            self.assertRegex(visible, r"Required Deposit</td>\s*<td class=\"currency\">\$5\.25</td>")
-            balance_pattern = r'Balance Due</td>\s*<td class="currency">\$[\d,.]+</td>'
-            self.assertRegex(hidden, balance_pattern)
-            self.assertEqual(re.findall(balance_pattern, hidden), re.findall(balance_pattern, visible))
-            with create_connection() as connection:
-                connection.execute("DELETE FROM order_workflow WHERE order_id = ?", (self.order_id,))
-                connection.commit()
-            self.application.dispatch("GET", route)
-            self.assertNotIn("Required Deposit", render.call_args.args[0])
+        for record_type, document_kind in (("order", "invoice"), ("quote", "quote")):
+            with self.subTest(document_kind=document_kind):
+                settings_repository.set_setting("invoice_show_required_deposit", "0")
+                with create_connection() as connection:
+                    connection.execute(
+                        "UPDATE order_workflow SET record_type = ?, deposit_required = ? WHERE order_id = ?",
+                        (record_type, 5.25, self.order_id),
+                    )
+                    connection.commit()
+                with patch.object(order_service, "_write_pdf_from_html", side_effect=write_stub_pdf) as render:
+                    _, download = self.application.dispatch("GET", route)
+                    self.assertTrue(download.filename.endswith(f"_{document_kind}.pdf"))
+                    hidden = render.call_args.args[0]
+                    self.assertNotIn("Required Deposit", hidden)
+                    settings_repository.set_setting("invoice_show_required_deposit", "1")
+                    self.application.dispatch("GET", route)
+                    visible = render.call_args.args[0]
+                    self.assertRegex(visible, r"Required Deposit</td>\s*<td class=\"currency\">\$5\.25</td>")
+                    balance_pattern = r'Balance Due</td>\s*<td class="currency">\$[\d,.]+</td>'
+                    self.assertRegex(hidden, balance_pattern)
+                    self.assertEqual(re.findall(balance_pattern, hidden), re.findall(balance_pattern, visible))
+                    with create_connection() as connection:
+                        connection.execute("UPDATE order_workflow SET deposit_required = 0 WHERE order_id = ?", (self.order_id,))
+                        connection.commit()
+                    self.application.dispatch("GET", route)
+                    self.assertNotIn("Required Deposit", render.call_args.args[0])
 
     def test_browser_settings_are_editable_revision_checked_and_persisted(self) -> None:
         _, initial = self.application.dispatch("GET", "/api/settings")

@@ -1292,7 +1292,7 @@ def _render_invoice_html(
         """.format(label=total_label, total=_format_currency(total_due))
     )
 
-    if settings.invoice_show_required_deposit and document_title == "Invoice" and required_deposit > 0:
+    if settings.invoice_show_required_deposit and document_title in {"Invoice", "Quote"} and required_deposit > 0:
         totals_rows.append(
             """
             <tr class="totals-row">

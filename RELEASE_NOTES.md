@@ -1,6 +1,5 @@
-# HustleNest v4.3.1
+# HustleNest v4.3.2
 
 **Release date:** December 4, 2026
 
-- Fixed Invoice Presentation and Invoice Payment Methods saves so edits persist independently. Each module shows its own save result, and saving one module preserves drafts in the other.
-- Added **Show required deposit on invoices** under **Settings → Invoice Presentation**. Enable it to show the order's required deposit when it is greater than zero. The invoice total and balance due stay the same.
+- Fixed quote PDFs so they show the order's Required Deposit when the amount is greater than zero and **Show required deposit on invoices and quotes** is enabled under **Settings → Invoice Presentation**. The deposit is displayed above Balance Due.
