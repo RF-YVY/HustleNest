@@ -1077,6 +1077,7 @@ def export_order_invoice(
         settings,
         document_title=document_title,
         amount_paid=resolved_amount_paid,
+        required_deposit=order_repository.fetch_required_deposit(order_id) if settings.invoice_show_required_deposit else 0.0,
     )
     _write_pdf_from_html(html_content, path)
     return path
@@ -1088,6 +1089,7 @@ def _render_invoice_html(
     *,
     document_title: Optional[str] = None,
     amount_paid: float = 0.0,
+    required_deposit: float = 0.0,
 ) -> str:
     business_name = (settings.business_name or "").strip() or "Company Name"
     slogan = (settings.invoice_slogan or "Your Company Slogan").strip() or "Your Company Slogan"
@@ -1289,6 +1291,16 @@ def _render_invoice_html(
         </tr>
         """.format(label=total_label, total=_format_currency(total_due))
     )
+
+    if settings.invoice_show_required_deposit and document_title == "Invoice" and required_deposit > 0:
+        totals_rows.append(
+            """
+            <tr class="totals-row">
+                <td colspan="3" class="totals-label">Required Deposit</td>
+                <td class="currency">{deposit}</td>
+            </tr>
+            """.format(deposit=_format_currency(required_deposit))
+        )
 
     if applied_payment > 0:
         totals_rows.append(

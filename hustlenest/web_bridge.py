@@ -4,9 +4,11 @@ import argparse
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import logging
 import mimetypes
+import secrets
 import shutil
 import sqlite3
 import time
@@ -80,6 +82,7 @@ CLOUD_SYNC_PROVIDERS = {
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MUTATION_LOCK = threading.RLock()
+SETTINGS_REVISION_KEY = secrets.token_bytes(32)
 MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 MAX_PRODUCT_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_BRAND_LOGO_BYTES = 8 * 1024 * 1024
@@ -959,7 +962,7 @@ def about_workspace() -> dict[str, str]:
     return {
         "app_name": "HustleNest",
         "app_version": APP_VERSION,
-        "browser_version": "4.3.0",
+        "browser_version": "4.3.1",
         "repository_url": REPOSITORY_URL,
         "releases_url": RELEASES_URL,
         "runtime": "Local Python backend + browser UI",
@@ -2042,6 +2045,7 @@ def settings_workspace() -> dict[str, Any]:
             "contact_name": settings.invoice_contact_name,
             "contact_phone": settings.invoice_contact_phone,
             "contact_email": settings.invoice_contact_email,
+            "show_required_deposit": settings.invoice_show_required_deposit,
         },
         "tax": {
             "rate_percent": _money(settings.tax_rate_percent),
@@ -2070,9 +2074,16 @@ def settings_workspace() -> dict[str, Any]:
             "editing_surface": "browser",
         },
     }
-    sensitive_revision = _record_revision({
+    payment_revision_source = json.dumps({
         "payment_options": [(option.label, option.value) for option in settings.payment_options],
         "payment_other": settings.payment_other,
+    }, sort_keys=True, separators=(",", ":"))
+    payment_revision = hmac.digest(SETTINGS_REVISION_KEY, payment_revision_source.encode("utf-8"), "sha256").hex()[:16]
+    payload["summary"]["section_revisions"] = {
+        "invoice": _record_revision(payload["invoice"]),
+        "payments": payment_revision,
+    }
+    sensitive_revision = _record_revision({
         "cloud_sync_config": settings.cloud_sync_config,
     })
     revision_source = json.dumps(payload, sort_keys=True, separators=(",", ":")) + sensitive_revision
@@ -2082,9 +2093,7 @@ def settings_workspace() -> dict[str, Any]:
 
 def reveal_payment_values(payload: dict[str, Any]) -> dict[str, Any]:
     current = settings_workspace()
-    expected_revision = str(payload.get("expected_revision", "")).strip()
-    if expected_revision and expected_revision != current["summary"]["revision"]:
-        raise BridgeError("settings_conflict", "Settings changed in another window. Refresh and try again.", HTTPStatus.CONFLICT)
+    _guard_settings_revision(payload, current, "payments")
     settings = settings_repository.get_app_settings()
     return {
         "revision": current["summary"]["revision"],
@@ -2156,15 +2165,24 @@ def _validated_backgrounds(raw: Any, current: dict[str, dict[str, Any]]) -> dict
     return validated
 
 
+def _guard_settings_revision(payload: dict[str, Any], current: dict[str, Any], section: str) -> None:
+    expected_revision = str(payload.get("expected_revision", "")).strip()
+    expected_section_revision = str(payload.get("expected_section_revision", "")).strip()
+    if expected_section_revision:
+        revision_conflict = expected_section_revision != current["summary"]["section_revisions"].get(section)
+    else:
+        revision_conflict = bool(expected_revision and expected_revision != current["summary"]["revision"])
+    if revision_conflict:
+        raise BridgeError("settings_conflict", "Settings changed in another window. Refresh and try again.", HTTPStatus.CONFLICT)
+
+
 def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
     section = str(payload.get("section", "")).strip().casefold()
     values = payload.get("values")
     if not isinstance(values, dict):
         raise BridgeError("validation_failed", "Settings values are required.", HTTPStatus.BAD_REQUEST, {"values": "required"})
     current = settings_workspace()
-    expected_revision = str(payload.get("expected_revision", "")).strip()
-    if expected_revision and expected_revision != current["summary"]["revision"]:
-        raise BridgeError("settings_conflict", "Settings changed in another window. Refresh and try again.", HTTPStatus.CONFLICT)
+    _guard_settings_revision(payload, current, section)
     updates: dict[str, str] = {}
     if section == "business":
         name = str(values.get("name", "")).strip()
@@ -2215,6 +2233,8 @@ def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
         updates["invoice_state"] = updates["invoice_state"].upper()[:2]
         if not updates["invoice_terms"]:
             updates["invoice_terms"] = "Due on receipt"
+        if "show_required_deposit" in values:
+            updates["invoice_show_required_deposit"] = "1" if _setting_bool(values["show_required_deposit"], "show_required_deposit") else "0"
     elif section == "tax":
         try:
             rate = float(values.get("rate_percent", 0))
@@ -4313,9 +4333,11 @@ class BridgeApplication:
         if method == "GET" and path == "/api/settings":
             return HTTPStatus.OK, settings_workspace()
         if method == "PUT" and path == "/api/settings":
-            return HTTPStatus.OK, update_settings(body or {})
+            with MUTATION_LOCK:
+                return HTTPStatus.OK, update_settings(body or {})
         if method == "POST" and path == "/api/settings/payments/reveal":
-            return HTTPStatus.OK, reveal_payment_values(body or {})
+            with MUTATION_LOCK:
+                return HTTPStatus.OK, reveal_payment_values(body or {})
         if method == "GET" and path == "/api/settings/logo":
             return HTTPStatus.OK, download_dashboard_logo()
         if method == "POST" and path == "/api/settings/logo":

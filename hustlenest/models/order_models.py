@@ -333,6 +333,7 @@ class AppSettings:
     cloud_sync_provider: str = ""
     cloud_sync_interval_minutes: int = 5
     cloud_sync_config: Dict[str, str] = field(default_factory=dict)
+    invoice_show_required_deposit: bool = False
 
 
 @dataclass

@@ -373,12 +373,12 @@ export type SettingsWorkspaceData = {
     dashboard_sections: Array<{ key: string; label: string; visible: boolean; collapsed: boolean; order: number }>;
   };
   orders: { number_format: string; next_sequence: number; next_number: string; low_inventory_threshold: number };
-  invoice: { slogan: string; address: string; street: string; city: string; state: string; zip: string; phone: string; fax: string; terms: string; comments: string; contact_name: string; contact_phone: string; contact_email: string };
+  invoice: { slogan: string; address: string; street: string; city: string; state: string; zip: string; phone: string; fax: string; terms: string; comments: string; contact_name: string; contact_phone: string; contact_email: string; show_required_deposit?: boolean };
   tax: { rate_percent: string; show_on_invoice: boolean; add_to_total: boolean };
   payments: { methods: Array<{ source_index: number; label: string; configured: boolean }>; other_configured: boolean };
   sync: { enabled: boolean; provider: string; interval_minutes: number; configured_field_count: number };
   browser: { launch_mode: "system" | "specific" | "none"; browser_id: string; available: Array<{ id: string; label: string }> };
-  summary: { configured_sections: number; payment_method_count: number; sensitive_values_excluded: boolean; editing_surface: string; revision: string };
+  summary: { configured_sections: number; payment_method_count: number; sensitive_values_excluded: boolean; editing_surface: string; revision: string; section_revisions?: Record<"invoice" | "payments", string> };
 };
 
 export type TrashWorkspaceData = {
