@@ -46,6 +46,14 @@ const normalizeAppearance = (appearance: Draft): Draft => {
   };
 };
 
+function preserveAppearanceEdits<T extends object>(draft: T, previous: T, saved: T): T {
+  const updated = { ...saved };
+  for (const key of Object.keys(draft) as (keyof T)[]) {
+    if (JSON.stringify(draft[key]) !== JSON.stringify(previous[key])) updated[key] = draft[key];
+  }
+  return updated;
+}
+
 const readFile = (file: File) => new Promise<{ name: string; content_base64: string }>((resolve, reject) => {
   const reader = new FileReader();
   reader.onerror = () => reject(new Error("The image could not be read."));
@@ -89,10 +97,19 @@ export function AppearanceSettingsCard({ settings, onUpdated }: Props) {
   const logoInput = useRef<HTMLInputElement>(null);
   const backgroundInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<Draft>(() => normalizeAppearance(settings.appearance));
-  const [sourceRevision, setSourceRevision] = useState(settings.summary.revision);
+  const [sourceAppearance, setSourceAppearance] = useState(settings.appearance);
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-  if (sourceRevision !== settings.summary.revision) { setSourceRevision(settings.summary.revision); setDraft(normalizeAppearance(settings.appearance)); }
+  if (sourceAppearance !== settings.appearance) {
+    setSourceAppearance(settings.appearance);
+    const previous = normalizeAppearance(sourceAppearance);
+    const saved = normalizeAppearance(settings.appearance);
+    const updated = preserveAppearanceEdits(draft, previous, saved);
+    for (const { value } of themes) {
+      saved.backgrounds[value] = preserveAppearanceEdits(draft.backgrounds[value], previous.backgrounds[value], saved.backgrounds[value]);
+    }
+    setDraft({ ...updated, backgrounds: saved.backgrounds, active_background: saved.backgrounds[updated.theme] });
+  }
 
   const background = draft.backgrounds[draft.theme];
   const accept = (updated: SettingsWorkspaceData, text: string) => { onUpdated(updated); setDraft(normalizeAppearance(updated.appearance)); setMessage({ tone: "success", text }); };

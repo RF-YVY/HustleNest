@@ -962,7 +962,7 @@ def about_workspace() -> dict[str, str]:
     return {
         "app_name": "HustleNest",
         "app_version": APP_VERSION,
-        "browser_version": "4.3.3",
+        "browser_version": "4.3.4",
         "repository_url": REPOSITORY_URL,
         "releases_url": RELEASES_URL,
         "runtime": "Local Python backend + browser UI",
@@ -2294,6 +2294,11 @@ def update_settings(payload: dict[str, Any]) -> dict[str, Any]:
             "payment_venmo": "",
             "payment_cash_app": "",
         }
+    elif section == "appearance" and set(values) == {"theme"}:
+        theme = str(values["theme"]).strip().casefold()
+        if theme not in APPEARANCE_THEMES:
+            raise BridgeError("validation_failed", "Choose an available color theme.", HTTPStatus.BAD_REQUEST, {"theme": "invalid_choice"})
+        updates = {"app_theme": theme}
     elif section == "appearance":
         current_appearance = current["appearance"]
         theme = str(values.get("theme", current_appearance["theme"])).strip().casefold()

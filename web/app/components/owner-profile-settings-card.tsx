@@ -5,6 +5,7 @@ import { bridgeUrl } from "../lib/hustlenest";
 import type { SettingsWorkspaceData } from "../lib/hustlenest";
 
 type Props = { settings: SettingsWorkspaceData; onUpdated: (settings: SettingsWorkspaceData) => void };
+const profileFields = ({ display_name, role, email }: SettingsWorkspaceData["profile"]) => ({ display_name, role, email });
 
 const readFile = (file: File) => new Promise<{ name: string; content_base64: string }>((resolve, reject) => {
   const reader = new FileReader();
@@ -18,13 +19,18 @@ const readFile = (file: File) => new Promise<{ name: string; content_base64: str
 
 export function OwnerProfileSettingsCard({ settings, onUpdated }: Props) {
   const input = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState(() => ({ display_name: settings.profile.display_name, role: settings.profile.role, email: settings.profile.email }));
-  const [sourceRevision, setSourceRevision] = useState(settings.summary.revision);
+  const [draft, setDraft] = useState(() => profileFields(settings.profile));
+  const [sourceProfile, setSourceProfile] = useState(settings.profile);
   const [working, setWorking] = useState("");
   const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
-  if (sourceRevision !== settings.summary.revision) {
-    setSourceRevision(settings.summary.revision);
-    setDraft({ display_name: settings.profile.display_name, role: settings.profile.role, email: settings.profile.email });
+  if (sourceProfile !== settings.profile) {
+    setSourceProfile(settings.profile);
+    const saved = profileFields(settings.profile);
+    setDraft({
+      display_name: draft.display_name === sourceProfile.display_name ? saved.display_name : draft.display_name,
+      role: draft.role === sourceProfile.role ? saved.role : draft.role,
+      email: draft.email === sourceProfile.email ? saved.email : draft.email,
+    });
   }
 
   const accept = (updated: SettingsWorkspaceData, text: string) => { onUpdated(updated); setMessage({ tone: "success", text }); };
@@ -34,6 +40,7 @@ export function OwnerProfileSettingsCard({ settings, onUpdated }: Props) {
       const response = await fetch(`${bridgeUrl}/api/settings`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ section: "profile", values: draft, expected_revision: settings.summary.revision }) });
       const payload = await response.json() as { ok: boolean; data?: SettingsWorkspaceData; error?: { message: string } };
       if (!response.ok || !payload.ok || !payload.data) throw new Error(payload.error?.message || "The owner profile could not be saved.");
+      setDraft(profileFields(payload.data.profile));
       accept(payload.data, "Owner profile saved.");
     } catch (error) { setMessage({ tone: "error", text: error instanceof Error ? error.message : "The owner profile could not be saved." }); }
     finally { setWorking(""); }

@@ -1246,6 +1246,38 @@ class OrdersBridgeTests(unittest.TestCase):
         self.assertEqual(browser_updated["browser"]["launch_mode"], "none")
         self.assertEqual(settings_repository.get_setting("browser_launch_mode"), "none")
 
+    def test_theme_toggle_changes_only_the_saved_theme(self) -> None:
+        settings_repository.set_settings({
+            "app_theme": "light",
+            "profile_display_name": "Studio owner",
+            "profile_role": "Manager",
+            "profile_email": "owner@example.com",
+            "profile_avatar_path": "media/profile/avatar.png",
+            "browser_text_scale": "1.25",
+            "appearance_glass_intensity": "vivid",
+            "appearance_reduce_motion": "1",
+            "appearance_backgrounds_json": json.dumps({
+                "light": {"enabled": True, "source": "preset", "preset": "sunset", "dim": 35},
+                "dark": {"enabled": True, "source": "preset", "preset": "nebula", "dim": 60},
+            }),
+        })
+        with create_connection() as connection:
+            original = dict(connection.execute("SELECT key, value FROM settings"))
+        _, initial = self.application.dispatch("GET", "/api/settings")
+        for theme, preset in (("dark", "nebula"), ("light", "sunset")):
+            _, updated = self.application.dispatch("PUT", "/api/settings", {
+                "section": "appearance",
+                "expected_revision": initial["summary"]["revision"],
+                "values": {"theme": theme},
+            })
+            self.assertEqual(updated["profile"], initial["profile"])
+            self.assertEqual(updated["appearance"]["active_background"]["preset"], preset)
+            self.assertEqual(updated["appearance"]["backgrounds"], initial["appearance"]["backgrounds"])
+            with create_connection() as connection:
+                saved = dict(connection.execute("SELECT key, value FROM settings"))
+            self.assertEqual(saved, {**original, "app_theme": theme})
+            initial = updated
+
     def test_browser_saves_appearance_dashboard_preferences_and_managed_logo(self) -> None:
         external_logo = Path(self.storage.name) / "external-logo.png"
         external_logo.write_bytes(b"\x89PNG\r\n\x1a\nexternal")

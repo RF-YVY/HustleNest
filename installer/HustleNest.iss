@@ -1,6 +1,6 @@
 ; Inno Setup script to package HustleNest into a Windows installer
 #define AppName "HustleNest"
-#define AppVersion "4.3.3"
+#define AppVersion "4.3.4"
 #define AppPublisher "HustleNest"
 #define AppURL "https://github.com/RF-YVY/HustleNest"
 #define OutputBase "HustleNestSetup"

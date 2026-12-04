@@ -287,6 +287,7 @@ export default function HustleNestWorkspace() {
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [seedCustomer, setSeedCustomer] = useState<CustomerOption | null>(null);
   const [seedProduct, setSeedProduct] = useState<ProductOption | null>(null);
+  const [switchingTheme, setSwitchingTheme] = useState(false);
   const [theme, setTheme] = useState<SettingsWorkspaceData["appearance"]["theme"]>("light");
   const [bridgeState, setBridgeState] = useState<BridgeState>("connecting");
   const [bridgeMessage, setBridgeMessage] = useState("Connecting to your HustleNest data…");
@@ -327,60 +328,62 @@ export default function HustleNestWorkspace() {
   useEffect(() => {
     const controller = new AbortController();
 
-    Promise.all([
-      fetch(`${bridgeUrl}/api/orders?limit=2000`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/orders/metrics`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/customers?limit=200`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/products?limit=2000`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/materials?limit=200`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/vendors?limit=200`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/finance?limit=200`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/reports?period=this_year`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/home`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/documents`, { signal: controller.signal }),
-      fetch(`${bridgeUrl}/api/settings`, { signal: controller.signal }),
-    ])
-      .then(async ([ordersResponse, metricsResponse, customersResponse, productsResponse, materialsResponse, vendorsResponse, financeResponse, reportsResponse, homeResponse, documentsResponse, settingsResponse]) => {
-        if ([ordersResponse, metricsResponse, customersResponse, productsResponse, materialsResponse, vendorsResponse, financeResponse, reportsResponse, homeResponse, documentsResponse, settingsResponse].some((response) => !response.ok)) throw new Error("Bridge request failed");
-        const ordersPayload = (await ordersResponse.json()) as { ok: boolean; data: BridgeOrder[] };
-        const metricsPayload = (await metricsResponse.json()) as { ok: boolean; data: OrderMetrics };
-        const customersPayload = (await customersResponse.json()) as { ok: boolean; data: CustomerOption[] };
-        const productsPayload = (await productsResponse.json()) as { ok: boolean; data: ProductOption[] };
-        const materialsPayload = (await materialsResponse.json()) as { ok: boolean; data: MaterialOption[] };
-        const vendorsPayload = (await vendorsResponse.json()) as { ok: boolean; data: VendorOption[] };
-        const financePayload = (await financeResponse.json()) as { ok: boolean; data: FinanceWorkspaceData };
-        const reportsPayload = (await reportsResponse.json()) as { ok: boolean; data: ReportsWorkspaceData };
-        const homePayload = (await homeResponse.json()) as { ok: boolean; data: HomeWorkspaceData };
-        const documentsPayload = (await documentsResponse.json()) as { ok: boolean; data: DocumentsWorkspaceData };
-        const settingsPayload = (await settingsResponse.json()) as { ok: boolean; data: SettingsWorkspaceData };
-        if (!ordersPayload.ok || !metricsPayload.ok || !customersPayload.ok || !productsPayload.ok || !materialsPayload.ok || !vendorsPayload.ok || !financePayload.ok || !reportsPayload.ok || !homePayload.ok || !documentsPayload.ok || !settingsPayload.ok) throw new Error("Bridge response failed");
-        setMetrics(metricsPayload.data);
-        setCustomers(customersPayload.data);
-        setProducts(productsPayload.data);
-        setMaterials(materialsPayload.data);
-        setVendors(vendorsPayload.data);
-        setFinance(financePayload.data);
-        setReports(reportsPayload.data);
-        setHome(homePayload.data);
-        setDocuments(documentsPayload.data);
-        setSettings(settingsPayload.data);
-        setTheme(settingsPayload.data.appearance.theme);
-        if (ordersPayload.data.length === 0) {
-          setBridgeState("demo");
-          setBridgeMessage("Your database has no orders yet. Showing sample data for workflow review.");
+    const signal = controller.signal;
+    async function load<T>(path: string, apply: (data: T) => void) {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const response = await fetch(`${bridgeUrl}${path}`, { signal });
+          if (!response.ok) throw new Error(`Request failed (${response.status})`);
+          const payload = await response.json() as { ok: boolean; data: T };
+          if (!payload.ok) throw new Error("Workspace data unavailable");
+          if (!signal.aborted) apply(payload.data);
           return;
+        } catch (error) {
+          if (signal.aborted || attempt === 2) throw error;
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
+          signal.throwIfAborted();
         }
-        const connectedOrders = ordersPayload.data.map(mapBridgeOrder);
-        setOrders((current) => connectedOrders.map((order) => ({ ...order, activity: current.find((item) => item.id === order.id && item.live)?.activity ?? order.activity })));
-        setSelectedId(connectedOrders[0].id);
-        setBridgeState("connected");
-        setBridgeMessage(`${connectedOrders.length} live orders loaded from your local database.`);
-      })
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
+      }
+    }
+    const orderLoad = load<BridgeOrder[]>("/api/orders?limit=2000", (data) => {
+      if (!data.length) {
+        setOrders((current) => current.some((order) => order.live) ? initialOrders : current);
+        setSelectedId(initialOrders[0].id);
+        setBridgeState("demo");
+        setBridgeMessage("Your database has no orders yet. Showing sample data for workflow review.");
+        return;
+      }
+      const connectedOrders = data.map(mapBridgeOrder);
+      setOrders((current) => connectedOrders.map((order) => ({ ...order, activity: current.find((item) => item.id === order.id && item.live)?.activity ?? order.activity })));
+      setSelectedId(connectedOrders[0].id);
+      setBridgeState("connected");
+      setBridgeMessage(`${connectedOrders.length} live orders loaded from your local database.`);
+    });
+    void Promise.allSettled([
+      orderLoad,
+      load<OrderMetrics>("/api/orders/metrics", setMetrics),
+      load<CustomerOption[]>("/api/customers?limit=200", setCustomers),
+      load<ProductOption[]>("/api/products?limit=2000", setProducts),
+      load<MaterialOption[]>("/api/materials?limit=200", setMaterials),
+      load<VendorOption[]>("/api/vendors?limit=200", setVendors),
+      load<FinanceWorkspaceData>("/api/finance?limit=200", setFinance),
+      load<ReportsWorkspaceData>("/api/reports?period=this_year", setReports),
+      load<HomeWorkspaceData>("/api/home", setHome),
+      load<DocumentsWorkspaceData>("/api/documents", setDocuments),
+      load<SettingsWorkspaceData>("/api/settings", (data) => {
+        setSettings(data);
+        setTheme(data.appearance.theme);
+      }),
+    ]).then(([ordersResult, ...otherResults]) => {
+      if (signal.aborted) return;
+      if (ordersResult.status === "rejected") {
         setBridgeState("error");
-        setBridgeMessage("The local data bridge is offline. Sample data remains available.");
-      });
+        setBridgeMessage("Could not load local orders. Try reconnecting to HustleNest.");
+      } else if (otherResults.some((result) => result.status === "rejected")) {
+        setBridgeState("partial");
+        setBridgeMessage("Some workspace data failed to load. Reconnect to retry.");
+      }
+    });
 
     return () => controller.abort();
   }, [reloadKey]);
@@ -391,7 +394,7 @@ export default function HustleNestWorkspace() {
   }, [settings?.appearance.text_scale]);
 
   useEffect(() => {
-    if (bridgeState !== "connected") return;
+    if (bridgeState !== "connected" && bridgeState !== "partial") return;
     const controller = new AbortController();
     fetch(`${bridgeUrl}/api/orders/${selectedId}`, { signal: controller.signal })
       .then(async (response) => {
@@ -533,15 +536,21 @@ export default function HustleNestWorkspace() {
   const attentionCount = metrics?.needs_attention ?? orders.filter((order) => order.overdue).length;
 
   const toggleTheme = async () => {
+    if (switchingTheme) return;
     const next = theme === "light" || theme === "minty" ? "dark" : "light";
-    setTheme(next);
-    if (!settings) return;
+    if (!settings) { setTheme(next); return; }
+    const expected = settings.summary.revision;
+    setSwitchingTheme(true);
     try {
-      const response = await fetch(`${bridgeUrl}/api/settings`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ section: "appearance", values: { theme: next }, expected_revision: settings.summary.revision }) });
+      const response = await fetch(`${bridgeUrl}/api/settings`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ section: "appearance", values: { theme: next }, expected_revision: expected }) });
       const payload = await response.json() as { ok: boolean; data?: SettingsWorkspaceData; error?: { message: string } };
       if (!response.ok || !payload.ok || !payload.data) throw new Error(payload.error?.message || "Theme preference could not be saved.");
-      setSettings(payload.data);
-    } catch (error) { setBridgeMessage(error instanceof Error ? error.message : "Theme preference could not be saved."); }
+      const updated = payload.data;
+      setSettings((current) => current?.summary.revision === expected ? updated : current);
+      setTheme(updated.appearance.theme);
+    } catch (error) {
+      setBridgeMessage(error instanceof Error ? error.message : "Theme preference could not be saved.");
+    } finally { setSwitchingTheme(false); }
   };
 
   const openOrder = (orderId: number) => {
@@ -798,7 +807,7 @@ export default function HustleNestWorkspace() {
     setReloadKey((value) => value + 1);
   };
 
-  const activeBackground = settings?.appearance.active_background;
+  const activeBackground = settings?.appearance.backgrounds?.[theme] ?? settings?.appearance.active_background;
   const hasBackground = Boolean(activeBackground?.enabled && activeBackground.source !== "none" && (activeBackground.source !== "custom" || activeBackground.custom_available));
   const backgroundStyle = hasBackground ? {
     "--custom-background-image": activeBackground?.source === "custom" ? `url("${bridgeUrl}/api/settings/background?theme=${theme}&v=${settings?.summary.revision}")` : "none",
@@ -847,9 +856,10 @@ export default function HustleNestWorkspace() {
           <div className="top-actions">
             <span className={`sync-state bridge-${bridgeState}`}>
               <Cloud size={16} />
-              {bridgeState === "connected" ? "Local data connected" : bridgeState === "connecting" ? "Connecting…" : "Demo data"}
+              {bridgeState === "connected" ? "Local data connected" : bridgeState === "connecting" ? "Connecting…" : bridgeState === "demo" ? "Demo data" : "Local data incomplete"}
             </span>
-            <button className="icon-button" aria-label="Toggle theme" onClick={() => void toggleTheme()}>
+            {(bridgeState === "error" || bridgeState === "partial") && <button className="secondary-button" onClick={() => { setBridgeState("connecting"); setReloadKey((value) => value + 1); }}>Reconnect</button>}
+            <button className="icon-button" aria-label="Toggle theme" disabled={switchingTheme} onClick={() => void toggleTheme()}>
               {["dark", "solar", "mission-control", "glass"].includes(theme) ? <Sun size={19} /> : <Moon size={19} />}
             </button>
             <button className="icon-button notification-button" aria-label="Open priorities and notifications" onClick={() => setActiveView("home")}>

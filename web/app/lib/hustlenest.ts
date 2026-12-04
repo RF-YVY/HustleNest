@@ -112,7 +112,7 @@ export type OrderMetrics = {
   open_quotes: number;
 };
 
-export type BridgeState = "connecting" | "connected" | "demo" | "error";
+export type BridgeState = "connecting" | "connected" | "demo" | "error" | "partial";
 
 export type CustomerOption = {
   id: number | null;
