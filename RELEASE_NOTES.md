@@ -1,5 +1,6 @@
-# HustleNest v4.3.2
+# HustleNest v4.3.3
 
 **Release date:** December 4, 2026
 
-- Fixed quote PDFs so they show the order's Required Deposit when the amount is greater than zero and **Show required deposit on invoices and quotes** is enabled under **Settings → Invoice Presentation**. The deposit is displayed above Balance Due.
+- Added **Add payment** in order details. Record multiple deposits and other payments and optionally enter the original date and time for delayed entries.
+- New invoices show the total, cumulative payments applied, and the remaining balance. A required deposit reduces the balance once it is recorded as received. Fully paid orders can still export an invoice showing a zero balance.

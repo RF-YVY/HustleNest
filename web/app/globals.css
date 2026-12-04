@@ -1339,6 +1339,8 @@ button { color: inherit; }
 .order-activity-row time { color: var(--muted); font-size: .6875rem; }
 .order-activity-row p { margin: 4px 0 0; color: var(--muted); font-size: .6875rem; line-height: 1.45; }
 .order-activity-row > em { color: var(--teal); font-size: .6875rem; font-style: normal; font-weight: 800; }
+[aria-label="Order payments"] .order-activity-row { grid-template-columns: minmax(0, 1fr) auto; }
+.order-payment-actions { grid-column: 1 / -1; }
 .geography-page { max-width: 1400px; }
 .home-base-pill { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--teal) 25%, var(--line)); border-radius: 10px; color: var(--teal); background: var(--teal-soft); }
 .home-base-pill span, .home-base-pill small, .home-base-pill strong { display: block; }

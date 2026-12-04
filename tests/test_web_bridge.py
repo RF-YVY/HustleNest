@@ -289,6 +289,56 @@ class OrdersBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError, "End date cannot"):
             self.application.dispatch("GET", "/api/history?start_date=2026-07-20&end_date=2026-07-01")
 
+    def test_dated_deposits_and_payments_reduce_the_invoice_balance(self) -> None:
+        with create_connection() as connection:
+            connection.execute(
+                "INSERT INTO order_workflow (order_id, amount_paid, deposit_required) VALUES (?, 2, 5)",
+                (self.order_id,),
+            )
+            connection.commit()
+        settings_repository.set_setting("invoice_show_required_deposit", "1")
+        route = f"/api/orders/{self.order_id}"
+        _, order = self.application.dispatch("GET", route)
+        self.assertEqual((order["amount_paid"], order["balance_due"]), ("2.00", "23.00"))
+
+        deposit = {"request_id": "deposit-1", "kind": "deposit", "amount": "5.00", "paid_at": "2026-07-20T09:30:00-05:00"}
+        status, order = self.application.dispatch("POST", f"{route}/payments", deposit)
+        self.assertEqual(status, HTTPStatus.CREATED)
+        self.assertEqual((order["amount_paid"], order["balance_due"]), ("7.00", "18.00"))
+        self.assertEqual(order["payments"][0]["paid_at"], "2026-07-20T14:30:00+00:00")
+        self.assertEqual(order["payments"][0]["kind"], "deposit")
+        _, replay = self.application.dispatch("POST", f"{route}/payments", deposit)
+        self.assertEqual(replay["payments"], order["payments"])
+        self.assertEqual(replay["balance_due"], "18.00")
+
+        status, order = self.application.dispatch("POST", f"{route}/payments", {"request_id": "payment-2", "amount": "8.25"})
+        self.assertEqual(status, HTTPStatus.CREATED)
+        self.assertEqual((order["amount_paid"], order["balance_due"]), ("15.25", "9.75"))
+        latest = next(payment for payment in order["payments"] if payment["kind"] == "payment")
+        self.assertEqual(latest["paid_at"], latest["recorded_at"])
+        with self.assertRaisesRegex(BridgeError, "remaining balance"):
+            self.application.dispatch("POST", f"{route}/payments", {"request_id": "too-large", "amount": "9.76"})
+        with self.assertRaisesRegex(BridgeError, "dollars and cents"):
+            self.application.dispatch("POST", f"{route}/payments", {"request_id": "fractional", "amount": "0.001"})
+        with self.assertRaisesRegex(BridgeError, "dated payments"):
+            self.application.dispatch("POST", f"{route}/payment", {"expected_payment_status": "unpaid", "payment_status": "paid"})
+
+        def write_stub_pdf(_html, path):
+            path.write_bytes(b"%PDF")
+
+        with patch.object(order_service, "_write_pdf_from_html", side_effect=write_stub_pdf) as render:
+            self.application.dispatch("GET", f"{route}/invoice")
+            partial_html = render.call_args.args[0]
+            self.assertRegex(partial_html, r'Required Deposit</td>\s*<td class="currency">\$5\.00</td>')
+            self.assertRegex(partial_html, r'Payment Applied</td>\s*<td class="currency">-\$15\.25</td>')
+            self.assertRegex(partial_html, r'Balance Due</td>\s*<td class="currency">\$9\.75</td>')
+
+            _, paid = self.application.dispatch("POST", f"{route}/payments", {"request_id": "payment-3", "amount": "9.75"})
+            self.assertEqual((paid["payment_status"], paid["balance_due"], len(paid["payments"])), ("paid", "0.00", 3))
+            _, download = self.application.dispatch("GET", f"{route}/invoice?document=invoice")
+            self.assertEqual(download.filename, "HN-TEST-001_invoice.pdf")
+            self.assertRegex(render.call_args.args[0], r'Balance Due</td>\s*<td class="currency">\$0\.00</td>')
+
     def test_browser_payment_invoice_and_cancellation_lifecycle(self) -> None:
         status, paid = self.application.dispatch(
             "POST",

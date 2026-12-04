@@ -502,12 +502,12 @@ def fetch_distinct_customers() -> List[Tuple[str, str]]:
     return customers
 
 
-def fetch_required_deposit(order_id: int) -> float:
+def fetch_invoice_amounts(order_id: int) -> tuple[Optional[float], float]:
     with create_connection() as connection:
         row = connection.execute(
-            "SELECT deposit_required FROM order_workflow WHERE order_id = ?", (int(order_id),)
+            "SELECT amount_paid, deposit_required FROM order_workflow WHERE order_id = ?", (int(order_id),)
         ).fetchone()
-    return float(row["deposit_required"] or 0) if row else 0.0
+    return (float(row["amount_paid"]), float(row["deposit_required"])) if row else (None, 0.0)
 
 
 def fetch_order(order_id: int) -> Optional[Order]:

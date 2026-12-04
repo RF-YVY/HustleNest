@@ -14,6 +14,14 @@ export type OrderActivity = {
 
 export type OrderStatus = "Quote" | "Draft" | "Awaiting Payment" | "Received" | "Paid" | "Processing" | "Ready to Ship" | "Shipped" | "Cancelled";
 
+export type OrderPayment = {
+  id: number;
+  kind: "deposit" | "payment";
+  amount: string;
+  paid_at: string;
+  recorded_at: string;
+};
+
 export type Order = {
   id: number;
   number: string;
@@ -55,6 +63,7 @@ export type Order = {
   overdue?: boolean;
   live?: boolean;
   activity?: OrderActivity[];
+  payments?: OrderPayment[];
 };
 
 export type BridgeOrder = {
@@ -91,6 +100,7 @@ export type BridgeOrder = {
   notes: string;
   shipping: { carrier: string; tracking_number: string };
   activity: OrderActivity[];
+  payments?: OrderPayment[];
 };
 
 export type OrderMetrics = {

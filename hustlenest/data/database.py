@@ -193,6 +193,17 @@ def initialize() -> None:
                 FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS order_payments (
+                id INTEGER PRIMARY KEY,
+                order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+                request_id TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('deposit', 'payment')),
+                amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+                paid_at TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                UNIQUE (order_id, request_id)
+            );
+
             CREATE TABLE IF NOT EXISTS vendors (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL UNIQUE,

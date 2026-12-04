@@ -16,8 +16,8 @@ import zipcodes
 from math import isfinite
 import threading
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -114,7 +114,7 @@ class BinaryDownload:
     content: bytes
 
 
-def _money(value: float) -> str:
+def _money(value: float | Decimal) -> str:
     return str(Decimal(str(value)).quantize(Decimal("0.01")))
 
 
@@ -962,7 +962,7 @@ def about_workspace() -> dict[str, str]:
     return {
         "app_name": "HustleNest",
         "app_version": APP_VERSION,
-        "browser_version": "4.3.2",
+        "browser_version": "4.3.3",
         "repository_url": REPOSITORY_URL,
         "releases_url": RELEASES_URL,
         "runtime": "Local Python backend + browser UI",
@@ -3641,7 +3641,7 @@ def order_dto(order: Order, contacts: Optional[dict[str, CRMContact]] = None) ->
     subtotal = order.total_amount
     total = order.display_total
     workflow = _order_workflow(order.id)
-    amount_paid = min(float(workflow["amount_paid"]), total)
+    amount_paid = total if order.is_paid else min(float(workflow["amount_paid"]), total)
     customer = {
         "id": contact.id if contact else None,
         "name": order.customer_name,
@@ -3700,6 +3700,16 @@ def get_order(order_id: int) -> dict[str, Any]:
     if order is None:
         raise BridgeError("not_found", "Order not found.", HTTPStatus.NOT_FOUND)
     payload = order_dto(order, _contact_index())
+    with create_connection() as connection:
+        payments = connection.execute(
+            "SELECT id, kind, amount_cents, paid_at, recorded_at FROM order_payments WHERE order_id = ? ORDER BY paid_at DESC, id DESC",
+            (order_id,),
+        ).fetchall()
+    payload["payments"] = [
+        {"id": row["id"], "kind": row["kind"], "amount": _money(Decimal(row["amount_cents"]) / 100),
+         "paid_at": row["paid_at"], "recorded_at": row["recorded_at"]}
+        for row in payments
+    ]
     events = [event for event in order_service.list_order_history(order_number=order.order_number, limit=50) if event.order_id == order_id or (event.order_id is None and event.order_number == order.order_number)]
     payload["activity"] = [_order_event_dto(event, {order_id}) for event in events[:25]]
     return payload
@@ -4006,10 +4016,20 @@ def update_order_from_draft(order_id: int, draft: dict[str, Any]) -> dict[str, A
             )
         previous_workflow = _order_workflow(order_id)
         draft = dict(draft)
+        if existing.is_paid:
+            previous_workflow["amount_paid"] = existing.display_total
+        with create_connection() as connection:
+            has_payments = connection.execute("SELECT 1 FROM order_payments WHERE order_id = ? LIMIT 1", (order_id,)).fetchone() is not None
+        if has_payments:
+            draft.pop("amount_paid", None)
+            draft.pop("payment_status", None)
         record_type = str(draft.get("record_type", previous_workflow["record_type"])).strip().casefold()
         if record_type == "quote": draft["status"] = "Quote"
         elif draft.get("status") == "Quote": draft["status"] = "Received"
         updated = _build_order_from_draft(draft, existing)
+        if "amount_paid" not in draft and "payment_status" not in draft:
+            if Decimal(_money(previous_workflow["amount_paid"])) > Decimal(_money(updated.display_total)):
+                raise BridgeError("validation_failed", "The order total cannot be less than the amount already paid.", HTTPStatus.BAD_REQUEST)
         old_quantities = _item_quantities(existing) if previous_workflow["record_type"] != "quote" else {}
         new_quantities = _item_quantities(updated) if record_type != "quote" else {}
         order_repository.update_order(order_id, updated)
@@ -4039,6 +4059,14 @@ def advance_order(order_id: int, expected_status: str) -> dict[str, Any]:
     next_status = transitions[expected]
     ship_date = date.today().isoformat() if next_status == "Shipped" else None
     workflow = _order_workflow(order_id)
+    if next_status == "Paid":
+        with create_connection() as connection:
+            pending_dated_payments = connection.execute(
+                """SELECT 1 FROM orders o WHERE o.id = ? AND o.is_paid = 0
+                   AND EXISTS (SELECT 1 FROM order_payments p WHERE p.order_id = o.id)""", (order_id,)
+            ).fetchone()
+        if pending_dated_payments:
+            raise BridgeError("payment_conflict", "Record the remaining payment before advancing to Paid.", HTTPStatus.CONFLICT)
     if workflow["record_type"] == "quote" and expected == "Quote":
         quoted_order = order_repository.fetch_order(order_id)
         if quoted_order:
@@ -4153,6 +4181,8 @@ def update_order_payment(order_id: int, payload: dict[str, Any]) -> dict[str, An
         if actual != expected:
             raise BridgeError("payment_conflict", "The payment status changed in another window. Refresh and try again.", HTTPStatus.CONFLICT)
         if requested != actual:
+            if connection.execute("SELECT 1 FROM order_payments WHERE order_id = ? LIMIT 1", (order_id,)).fetchone():
+                raise BridgeError("payment_conflict", "This order has dated payments. Use Add payment to record money received.", HTTPStatus.CONFLICT)
             connection.execute("UPDATE orders SET is_paid = ? WHERE id = ?", (int(requested == "paid"), int(order_id)))
             total_row = connection.execute("SELECT total_amount, tax_amount, tax_included_in_total FROM orders WHERE id = ?", (int(order_id),)).fetchone()
             total = float(total_row["total_amount"] or 0) + (float(total_row["tax_amount"] or 0) if bool(total_row["tax_included_in_total"]) else 0)
@@ -4162,6 +4192,71 @@ def update_order_payment(order_id: int, payload: dict[str, Any]) -> dict[str, An
                 (int(order_id), row["order_number"], f"Payment marked {requested} from browser workspace."),
             )
             connection.commit()
+    return get_order(order_id)
+
+
+def add_order_payment(order_id: int, payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        amount = Decimal(str(payload.get("amount")))
+        if not amount.is_finite() or not 0 < amount < Decimal("1e15") or amount != amount.quantize(Decimal(".01")):
+            raise ValueError("Invalid payment amount")
+    except (InvalidOperation, ValueError) as exc:
+        raise BridgeError("validation_failed", "Enter a payment amount in dollars and cents.", HTTPStatus.BAD_REQUEST) from exc
+    cents = int(amount * 100)
+    kind = payload.get("kind", "payment")
+    if kind not in ("payment", "deposit"):
+        raise BridgeError("validation_failed", "Choose payment or deposit.", HTTPStatus.BAD_REQUEST)
+    request_id = _required_text(payload, "request_id", "Payment request ID", 100)
+    recorded_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    raw_paid_at = _optional_text(payload, "paid_at", 40)
+    try:
+        paid_at = datetime.fromisoformat(raw_paid_at) if raw_paid_at else datetime.fromisoformat(recorded_at)
+        if paid_at.tzinfo is None:
+            raise ValueError("Payment timestamp requires a time zone")
+        paid_at = paid_at.astimezone(timezone.utc).isoformat(timespec="seconds")
+    except (ValueError, OverflowError) as exc:
+        raise BridgeError("validation_failed", "Enter a valid payment date and time.", HTTPStatus.BAD_REQUEST) from exc
+
+    with MUTATION_LOCK, create_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        order = connection.execute(
+            """SELECT o.order_number, o.total_amount, o.tax_amount, o.tax_included_in_total,
+                      o.is_paid, o.status, w.amount_paid
+               FROM orders o LEFT JOIN order_workflow w ON w.order_id = o.id
+               WHERE o.id = ? AND o.deleted_at IS NULL""",
+            (order_id,),
+        ).fetchone()
+        if order is None:
+            raise BridgeError("not_found", "Order not found.", HTTPStatus.NOT_FOUND)
+        prior = connection.execute(
+            "SELECT amount_cents, kind, paid_at FROM order_payments WHERE order_id = ? AND request_id = ?", (order_id, request_id)
+        ).fetchone()
+        if prior:
+            if prior["amount_cents"] != cents or prior["kind"] != kind or (raw_paid_at and prior["paid_at"] != paid_at):
+                raise BridgeError("payment_conflict", "This payment request was already saved with different details.", HTTPStatus.CONFLICT)
+        else:
+            if order["status"].strip().casefold() in {"cancelled", "canceled"}:
+                raise BridgeError("payment_conflict", "Payments cannot be added to a cancelled order.", HTTPStatus.CONFLICT)
+            tax = order["tax_amount"] if order["tax_included_in_total"] else 0
+            total = Decimal(_money(Decimal(str(order["total_amount"])) + Decimal(str(tax or 0))))
+            paid = total if order["is_paid"] else Decimal(_money(order["amount_paid"] or 0))
+            updated = paid + amount
+            if updated > total:
+                raise BridgeError("validation_failed", "The payment cannot exceed the remaining balance.", HTTPStatus.BAD_REQUEST)
+            connection.execute(
+                "INSERT INTO order_payments (order_id, request_id, kind, amount_cents, paid_at, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (order_id, request_id, kind, cents, paid_at, recorded_at),
+            )
+            connection.execute(
+                """INSERT INTO order_workflow (order_id, amount_paid) VALUES (?, ?)
+                   ON CONFLICT(order_id) DO UPDATE SET amount_paid=excluded.amount_paid, updated_at=CURRENT_TIMESTAMP""",
+                (order_id, float(updated)),
+            )
+            connection.execute("UPDATE orders SET is_paid = ? WHERE id = ?", (int(updated == total), order_id))
+            connection.execute(
+                "INSERT INTO order_history (order_id, order_number, event_type, description, amount_delta) VALUES (?, ?, 'Payment recorded', ?, 0)",
+                (order_id, order["order_number"], f"{kind.capitalize()} of ${amount:,.2f} recorded from order details."),
+            )
     return get_order(order_id)
 
 
@@ -4188,20 +4283,19 @@ def cancel_order_from_browser(order_id: int, expected_status: str) -> dict[str, 
     return get_order(order_id)
 
 
-def invoice_download(order_id: int) -> BinaryDownload:
+def invoice_download(order_id: int, *, force_invoice: bool = False) -> BinaryDownload:
     order = order_repository.fetch_order(order_id)
     if order is None:
         raise BridgeError("not_found", "Order not found.", HTTPStatus.NOT_FOUND)
     safe_number = "".join(character if character.isalnum() or character in {"-", "_"} else "_" for character in order.order_number).strip("_") or f"order-{order_id}"
     workflow = _order_workflow(order_id)
-    document_kind = "quote" if workflow["record_type"] == "quote" else ("receipt" if order.is_paid else "invoice")
+    document_kind = "quote" if workflow["record_type"] == "quote" else ("receipt" if order.is_paid and not force_invoice else "invoice")
     filename = f"{safe_number}_{document_kind}.pdf"
     with TemporaryDirectory(prefix="hustlenest-invoice-") as directory:
         path = order_service.export_order_invoice(
             order_id,
             str(Path(directory) / filename),
-            document_title="Quote" if document_kind == "quote" else None,
-            amount_paid=float(workflow["amount_paid"]),
+            document_title=document_kind.capitalize(),
         )
         content = path.read_bytes()
     return BinaryDownload(filename=filename, content_type="application/pdf", content=content)
@@ -4275,7 +4369,8 @@ class BridgeApplication:
                     "/api/books/review-loss": bookkeeping_service.review_loss,
                 }
                 if method == "POST" and path in actions:
-                    result = actions[path](body or {})
+                    with MUTATION_LOCK:
+                        result = actions[path](body or {})
                     return HTTPStatus.OK, {"result": result}
             except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
                 raise BridgeError("books_validation", str(exc), HTTPStatus.BAD_REQUEST) from exc
@@ -4504,15 +4599,18 @@ class BridgeApplication:
             if method == "GET" and len(segments) == 3:
                 return HTTPStatus.OK, get_order(order_id)
             if method == "POST" and len(segments) == 4 and segments[3] == "advance":
-                return HTTPStatus.OK, advance_order(order_id, str((body or {}).get("expected_status", "")))
+                with MUTATION_LOCK:
+                    return HTTPStatus.OK, advance_order(order_id, str((body or {}).get("expected_status", "")))
             if method == "POST" and len(segments) == 4 and segments[3] == "move-back":
                 return HTTPStatus.OK, move_order_back(order_id, str((body or {}).get("expected_status", "")))
             if method == "POST" and len(segments) == 4 and segments[3] == "payment":
                 return HTTPStatus.OK, update_order_payment(order_id, body or {})
+            if method == "POST" and len(segments) == 4 and segments[3] == "payments":
+                return HTTPStatus.CREATED, add_order_payment(order_id, body or {})
             if method == "POST" and len(segments) == 4 and segments[3] == "cancel":
                 return HTTPStatus.OK, cancel_order_from_browser(order_id, str((body or {}).get("expected_status", "")))
             if method == "GET" and len(segments) == 4 and segments[3] == "invoice":
-                return HTTPStatus.OK, invoice_download(order_id)
+                return HTTPStatus.OK, invoice_download(order_id, force_invoice=parse_qs(parsed.query).get("document") == ["invoice"])
             if method == "PUT" and len(segments) == 3:
                 return HTTPStatus.OK, update_order_from_draft(order_id, body or {})
             if method == "DELETE" and len(segments) == 3:

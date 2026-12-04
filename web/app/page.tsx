@@ -49,6 +49,7 @@ import { ProductsWorkspace } from "./components/products-workspace";
 import { QuickAddPanel, type EditableRecord, type QuickAddType } from "./components/quick-add-panel";
 import { ReportsWorkspace } from "./components/reports-workspace";
 import { SettingsWorkspace } from "./components/settings-workspace";
+import { OrderPayments } from "./components/order-payments";
 import { TrashWorkspace } from "./components/trash-workspace";
 import { VendorsWorkspace } from "./components/vendors-workspace";
 import { bridgeUrl } from "./lib/hustlenest";
@@ -237,6 +238,7 @@ function mapBridgeOrder(order: BridgeOrder): Order {
     paid: order.payment_status === "paid",
     recordType: order.record_type,
     amountPaid: Number(order.amount_paid),
+    payments: order.payments,
     depositRequired: Number(order.deposit_required),
     balanceDue: Number(order.balance_due),
     quoteExpires: order.quote_expires,
@@ -583,18 +585,19 @@ export default function HustleNestWorkspace() {
     } finally { setLifecycleAction(null); }
   };
 
-  const downloadSelectedInvoice = async () => {
+  const downloadSelectedInvoice = async (forceInvoice = false) => {
     if (!selected.live) return;
     setLifecycleAction("invoice");
     try {
-      const response = await fetch(`${bridgeUrl}/api/orders/${selected.id}/invoice`);
+      const response = await fetch(`${bridgeUrl}/api/orders/${selected.id}/invoice${forceInvoice ? "?document=invoice" : ""}`);
       if (!response.ok) {
         const payload = await response.json() as { error?: { message: string } };
         throw new Error(payload.error?.message || "The invoice could not be generated.");
       }
       const blob = await response.blob();
       const disposition = response.headers.get("Content-Disposition") ?? "";
-      const filename = disposition.match(/filename="([^"]+)"/)?.[1] ?? `${selected.number}_${selected.paid ? "receipt" : "invoice"}.pdf`;
+      const kind = selected.recordType === "quote" ? "quote" : selected.paid && !forceInvoice ? "receipt" : "invoice";
+      const filename = disposition.match(/filename="([^"]+)"/)?.[1] ?? `${selected.number}_${kind}.pdf`;
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -987,8 +990,9 @@ export default function HustleNestWorkspace() {
                     <ChevronLeft size={17} /> Move back to {previousOrderStatus[selected.status]}
                   </button>
                 ) : null}
-                <button className="secondary-button" onClick={() => void downloadSelectedInvoice()} disabled={!selected.live || lifecycleAction === "invoice"}><FileText size={17} /> {selected.paid ? "Receipt" : "Invoice"}</button>
-                <button className="secondary-button" title="Changes the operational paid status only. Use Payment / refund to record dated money in Books & banking." onClick={() => void toggleSelectedPayment()} disabled={!selected.live || selected.status === "Cancelled" || lifecycleAction === "payment"}><BadgeDollarSign size={17} /> {lifecycleAction === "payment" ? "Saving…" : selected.paid ? "Mark unpaid" : "Mark paid"}</button>
+                <button className="secondary-button" onClick={() => void downloadSelectedInvoice()} disabled={!selected.live || lifecycleAction === "invoice"}><FileText size={17} /> {selected.recordType === "quote" ? "Quote" : selected.paid ? "Receipt" : "Invoice"}</button>
+                {selected.paid && selected.recordType !== "quote" && <button className="secondary-button" onClick={() => void downloadSelectedInvoice(true)} disabled={!selected.live || lifecycleAction === "invoice"}><FileText size={17} /> Invoice</button>}
+                {!selected.payments?.length && <button className="secondary-button" title="Use Add payment to record a dated payment." onClick={() => void toggleSelectedPayment()} disabled={!selected.live || selected.status === "Cancelled" || lifecycleAction === "payment"}><BadgeDollarSign size={17} /> {lifecycleAction === "payment" ? "Saving…" : selected.paid ? "Mark unpaid" : "Mark paid"}</button>}
                 {selected.live && selected.status !== "Cancelled" ? (
                   <button className="secondary-button" onClick={() => { setEditingOrder(selected); setComposerOpen(true); }}>
                     Edit order
@@ -1019,12 +1023,20 @@ export default function HustleNestWorkspace() {
                 <p><span>Tax</span><strong>{currency(selected.taxAmount ?? 0)}</strong></p>
                 <p className="total-line"><span>Total</span><strong>{currency(selected.total)}</strong></p>
                 <p><span>Estimated profit</span><strong>{currency(selected.profit ?? 0)} · {(selected.profitMargin ?? 0).toFixed(1)}%</strong></p>
-                <p><span>Paid / balance</span><strong>{currency(selected.amountPaid ?? 0)} / {currency(selected.balanceDue ?? selected.total)}</strong></p>
+                <p><span>Payments applied</span><strong>{currency(selected.amountPaid ?? 0)}</strong></p>
+                <p className="total-line"><span>Balance due</span><strong>{currency(selected.balanceDue ?? selected.total)}</strong></p>
                 <p className={selected.paid ? "payment paid" : "payment unpaid"}>
                   {selected.paid ? <CheckCircle2 size={15} /> : <CircleAlert size={15} />}
                   {selected.paid ? "Paid in full" : (selected.amountPaid ?? 0) > 0 ? "Partial payment recorded" : selected.recordType === "quote" ? "Quote awaiting approval" : "Payment outstanding"}
                 </p>
               </div>
+
+              {selected.live && <OrderPayments key={selected.id} order={selected} currency={currency} onSaved={(payload) => {
+                const updated = mapBridgeOrder(payload);
+                setOrders((current) => current.map((order) => order.id === updated.id && order.live ? updated : order));
+                void refreshOrderMetrics().catch(() => undefined);
+                setBridgeMessage(`Payment saved for ${updated.number}.`);
+              }} />}
 
               <div className="detail-section note-card">
                 <div className="section-heading"><h3>Internal note</h3><Paperclip size={15} /></div>
@@ -1144,6 +1156,7 @@ function OrderComposer({
   const [targetDate, setTargetDate] = useState(initialOrder?.targetDate ?? "");
   const [status, setStatus] = useState<OrderStatus>(initialOrder?.status ?? "Received");
   const [paymentStatus, setPaymentStatus] = useState(initialOrder?.paid ? "paid" : "unpaid");
+  const canEditOpeningPayment = !initialOrder?.payments?.length;
   const [recordType, setRecordType] = useState<"order" | "quote">(initialOrder?.recordType ?? "order");
   const [amountPaid, setAmountPaid] = useState((initialOrder?.amountPaid ?? 0).toFixed(2));
   const [depositRequired, setDepositRequired] = useState((initialOrder?.depositRequired ?? 0).toFixed(2));
@@ -1259,9 +1272,11 @@ function OrderComposer({
             order_date: orderDate,
             target_completion_date: targetDate || null,
             status,
-            payment_status: paymentStatus,
             record_type: recordType,
-            amount_paid: paymentStatus === "paid" ? total.toFixed(2) : amountPaid,
+            ...(canEditOpeningPayment && (!initialOrder || paymentStatus !== (initialOrder.paid ? "paid" : "unpaid") || Number(amountPaid) !== (initialOrder.amountPaid ?? 0)) && {
+              payment_status: paymentStatus,
+              amount_paid: paymentStatus === "paid" ? total.toFixed(2) : amountPaid,
+            }),
             deposit_required: depositRequired,
             quote_expires: recordType === "quote" ? quoteExpires || null : null,
             carrier,
@@ -1354,9 +1369,11 @@ function OrderComposer({
                   <label className="field"><span>Document type</span><select value={recordType} onChange={(event) => { const next = event.target.value as "order" | "quote"; setRecordType(next); if (next === "quote") setStatus("Quote"); else if (status === "Quote") setStatus("Received"); }}><option value="order">Sales order</option><option value="quote">Customer quote</option></select></label>
                   <label className="field"><span>Order date</span><input type="date" value={orderDate} onChange={(event) => setOrderDate(event.target.value)} /></label>
                   <label className="field"><span>Workflow status</span><select value={status} onChange={(event) => setStatus(event.target.value as OrderStatus)} disabled={recordType === "quote"}>{(options?.statuses ?? stages).map((item) => <option key={item}>{item}</option>)}</select></label>
-                  <label className="field"><span>Payment status</span><select value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value)}><option value="unpaid">Awaiting payment</option><option value="paid">Paid in full</option></select></label>
-                  <label className="field"><span>Amount paid</span><input type="number" min="0" max={total} step="0.01" value={amountPaid} disabled={paymentStatus === "paid" || recordType === "quote"} onChange={(event) => setAmountPaid(event.target.value)} /></label>
-                  <label className="field"><span>Required deposit</span><input type="number" min="0" max={total} step="0.01" value={depositRequired} onChange={(event) => setDepositRequired(event.target.value)} /></label>
+                  {canEditOpeningPayment && <>
+                    <label className="field"><span>Payment status</span><select value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value)}><option value="unpaid">Awaiting payment</option><option value="paid">Paid in full</option></select></label>
+                    <label className="field"><span>Amount already received</span><input type="number" min="0" max={total} step="0.01" value={amountPaid} disabled={paymentStatus === "paid"} onChange={(event) => setAmountPaid(event.target.value)} /></label>
+                  </>}
+                  <label className="field"><span>Required deposit</span><input type="number" min="0" max={total} step="0.01" value={depositRequired} onChange={(event) => setDepositRequired(event.target.value)} /><small>Record a received deposit with Add payment in the order details.</small></label>
                   {recordType === "quote" ? <label className="field"><span>Quote expires</span><input type="date" min={orderDate} value={quoteExpires} onChange={(event) => setQuoteExpires(event.target.value)} /></label> : null}
                   <label className="field"><span>Sales tax</span><input readOnly value={`${options?.tax_rate_percent ?? "0.00"}% · ${currency(tax)}`} /></label>
                 </div>

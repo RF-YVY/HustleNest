@@ -1069,15 +1069,15 @@ def export_order_invoice(
     if not path.parent.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
 
-    resolved_amount_paid = order.display_total if order.is_paid else 0.0
-    if amount_paid is not None:
-        resolved_amount_paid = min(order.display_total, max(0.0, float(amount_paid)))
+    stored_paid, required_deposit = order_repository.fetch_invoice_amounts(order_id)
+    if amount_paid is None:
+        amount_paid = order.display_total if order.is_paid else stored_paid or 0.0
     html_content = _render_invoice_html(
         order,
         settings,
         document_title=document_title,
-        amount_paid=resolved_amount_paid,
-        required_deposit=order_repository.fetch_required_deposit(order_id) if settings.invoice_show_required_deposit else 0.0,
+        amount_paid=amount_paid,
+        required_deposit=required_deposit,
     )
     _write_pdf_from_html(html_content, path)
     return path
@@ -1235,13 +1235,13 @@ def _render_invoice_html(
     stored_tax_rate = float(getattr(order, "tax_rate", 0.0) or 0.0)
     fallback_rate = max(0.0, float(settings.tax_rate_percent or 0.0)) / 100.0
     tax_rate_fraction = stored_tax_rate if stored_tax_rate > 0 else fallback_rate
+    include_tax_in_total = order.tax_included_in_total
     tax_amount = stored_tax_amount
-    if tax_amount <= 0 and tax_rate_fraction > 0:
+    if not include_tax_in_total and tax_amount <= 0 and tax_rate_fraction > 0:
         tax_amount = round(subtotal * tax_rate_fraction, 2)
-    include_tax_in_total = bool(settings.tax_add_to_total)
     show_tax_line = bool(settings.tax_show_on_invoice and tax_amount > 0)
     shipping_amount = 0.0
-    total_due = subtotal + (tax_amount if include_tax_in_total else 0.0) + shipping_amount
+    total_due = order.display_total + shipping_amount
     applied_payment = min(total_due, max(0.0, float(amount_paid or 0.0)))
     balance_due = max(0.0, total_due - applied_payment)
 
