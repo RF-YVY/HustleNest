@@ -420,8 +420,14 @@ export type HealthCenterData = {
   database: { integrity: string; journal_mode: string; location: string };
 };
 
+export type ImportType = "expenses" | "orders" | "losses" | "products" | "materials" | "customers" | "vendors";
+
 export type ImportPreviewData = {
-  import_type: "products" | "orders" | "customers";
+  vendors: Array<{ id: number; name: string }>;
+  categories: string[];
+  default_vendor: number | null;
+  import_type: ImportType;
+  default_category: string;
   file: { name: string; size_bytes: number; source_detail: string };
   columns: Array<{ index: number; name: string; sample_values: string[]; suggested_field: string }>;
   preview_rows: string[][];

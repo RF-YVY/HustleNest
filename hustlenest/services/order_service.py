@@ -31,7 +31,7 @@ from ..models.order_models import (
     ProductSalesSummary,
     SalesTaxSummary,
 )
-from . import crm_service, finance_service, goal_service, inventory_service
+from . import crm_service, finance_service, goal_service, inventory_service, report_layout
 
 from PySide6.QtCore import QSizeF
 from PySide6.QtGui import QFont, QGuiApplication, QPageSize, QPdfWriter, QTextDocument
@@ -960,21 +960,19 @@ def _render_tax_summary_html(
     orders: List[OrderReportRow],
     settings: AppSettings,
 ) -> str:
-    business_name = (settings.business_name or "").strip() or "Company Name"
-    period_label = summary.period_label or "Sales Tax Summary"
-    start_date = summary.period_start.strftime("%Y-%m-%d")
-    end_date = summary.period_end.strftime("%Y-%m-%d")
+    period_context = report_layout.period(summary.period_start, summary.period_end)
+    default_label = f"{summary.period_start:%Y-%m-%d} to {summary.period_end:%Y-%m-%d}"
+    if summary.period_label and summary.period_label not in {default_label, "Sales Tax Summary"}:
+        period_context = f"{summary.period_label} | {period_context}"
 
-    summary_rows = "".join(
-        [
-            f"<tr><th scope=\"row\">Taxable Sales</th><td>{_format_currency(summary.taxable_sales)}</td></tr>",
-            f"<tr><th scope=\"row\">Displayed Sales</th><td>{_format_currency(summary.display_sales)}</td></tr>",
-            f"<tr><th scope=\"row\">Tax Rate</th><td>{summary.tax_rate_percent:.2f}%</td></tr>",
-            f"<tr><th scope=\"row\">Tax Collected</th><td>{_format_currency(summary.tax_collected)}</td></tr>",
-            f"<tr><th scope=\"row\">Expected Tax</th><td>{_format_currency(summary.expected_tax)}</td></tr>",
-            f"<tr><th scope=\"row\">Difference</th><td>{_format_signed_currency(summary.difference)}</td></tr>",
-        ]
-    )
+    metrics = [
+        ("Taxable sales", _format_currency(summary.taxable_sales), ""),
+        ("Displayed sales", _format_currency(summary.display_sales), ""),
+        ("Tax rate", f"{summary.tax_rate_percent:.2f}%", ""),
+        ("Tax collected", _format_currency(summary.tax_collected), ""),
+        ("Expected tax", _format_currency(summary.expected_tax), ""),
+        ("Difference", _format_signed_currency(summary.difference), ""),
+    ]
 
     order_rows: List[str] = []
     for order in orders:
@@ -995,57 +993,35 @@ def _render_tax_summary_html(
             "<tr><td colspan=\"7\" class=\"empty\">No invoices matched this period.</td></tr>"
         )
 
-    styles = """
-        body { font-family: 'Segoe UI', sans-serif; color: #263238; margin: 32px; }
-        h1 { font-size: 24px; margin-bottom: 4px; }
-        h2 { font-size: 18px; margin-top: 32px; margin-bottom: 12px; }
-        table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
-        th, td { padding: 8px 10px; border: 1px solid #cfd8dc; text-align: left; }
-        th { background: #eceff1; font-weight: 600; }
-        td.currency { text-align: right; font-variant-numeric: tabular-nums; }
-        td.empty { text-align: center; font-style: italic; color: #546e7a; }
-        .meta { margin-bottom: 18px; }
-    """
-
     return f"""
     <!DOCTYPE html>
-    <html lang=\"en\">
+    <html lang="en">
     <head>
-        <meta charset=\"utf-8\" />
+        <meta charset="utf-8" />
         <title>Sales Tax Summary</title>
-        <style>{styles}</style>
+        <style>{report_layout.STYLES}</style>
     </head>
     <body>
-        <h1>{html.escape(business_name)}</h1>
-        <div class=\"meta\">
-            <div><strong>Period:</strong> {html.escape(period_label)}</div>
-            <div><strong>Dates:</strong> {start_date} – {end_date}</div>
-            <div><strong>Invoices:</strong> {summary.order_count}</div>
-        </div>
-        <h2>Summary</h2>
-        <table>
-            <tbody>
-                {summary_rows}
-            </tbody>
-        </table>
-        <h2>Invoices</h2>
-        <table>
+        {report_layout.header("Sales Tax Summary", settings.business_name, period_context)}
+        {report_layout.metrics(metrics)}
+        <h2>Invoices ({summary.order_count})</h2>
+        {report_layout.TABLE}
             <thead>
                 <tr>
                     <th>Order #</th>
                     <th>Date</th>
                     <th>Customer</th>
                     <th>Status</th>
-                    <th>Taxable Amount</th>
-                    <th>Tax Collected</th>
-                    <th>Displayed Total</th>
+                    <th class="text-right">Taxable Amount</th>
+                    <th class="text-right">Tax Collected</th>
+                    <th class="text-right">Displayed Total</th>
                 </tr>
             </thead>
             <tbody>
                 {''.join(order_rows)}
             </tbody>
         </table>
-        <p>Generated on {date.today().strftime('%Y-%m-%d')}.</p>
+        {report_layout.footer()}
     </body>
     </html>
     """

@@ -340,6 +340,8 @@ button { color: inherit; }
 .text-button { border: 0; background: transparent; color: var(--teal); padding-inline: 5px; }
 
 .workspace { padding: 27px 30px 42px; max-width: 1660px; margin: 0 auto; }
+.workspace-import { max-width: 1660px; margin: 0 auto; padding: 18px clamp(14px, 3vw, 30px) 0; }
+.import-vendor-note { display: block; color: var(--muted); margin-top: 4px; }
 .page-heading { display: flex; justify-content: space-between; align-items: end; margin-bottom: 23px; }
 .page-actions { display: flex; align-items: center; gap: 9px; }
 .eyebrow { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: .8125rem; font-weight: 700; margin-bottom: 8px; }
@@ -837,12 +839,20 @@ button { color: inherit; }
 .import-file-summary span, .import-file-summary strong, .import-file-summary small { display: block; }
 .import-file-summary strong { color: var(--ink); font-size: .75rem; }
 .import-file-summary small { margin-top: 3px; color: var(--muted); font-size: .6875rem; }
+.duplicate-review-pair { padding: 11px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
+.duplicate-review-pair summary { cursor: pointer; }
+.duplicate-review-pair .settings-form { margin-top: 12px; }
 .import-mapping-list { overflow: hidden; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; }
 .import-mapping-list > div { display: grid; grid-template-columns: minmax(120px, .75fr) minmax(170px, 1.25fr) minmax(150px, .8fr); align-items: center; gap: 10px; min-height: 47px; padding: 6px 11px; border-top: 1px solid var(--line); }
 .import-mapping-list > div:first-child { min-height: 33px; border-top: 0; color: var(--muted); background: var(--canvas); font-size: .6875rem; }
 .import-mapping-list span strong { display: block; overflow: hidden; font-size: .75rem; white-space: nowrap; text-overflow: ellipsis; }
 .import-mapping-list small { overflow: hidden; color: var(--muted); font-size: .6875rem; white-space: nowrap; text-overflow: ellipsis; }
 .import-mapping-list select { min-height: 31px; font-size: .75rem; }
+.import-review-table { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+.import-review-table table { width: 100%; border-collapse: collapse; text-align: left; font-size: .8125rem; }
+.import-review-table :is(th, td) { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.import-review-table th { background: var(--canvas); white-space: nowrap; }
+.import-review-table select { max-width: 230px; min-width: 155px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); color: var(--ink); }
 .import-required { display: flex; align-items: center; gap: 7px; margin-top: 10px; padding: 9px 11px; border-radius: 9px; color: var(--rose); background: var(--rose-soft); font-size: .75rem; font-weight: 750; }
 .import-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .import-footer > span { color: var(--muted); font-size: .6875rem; }
@@ -1235,6 +1245,13 @@ button { color: inherit; }
 .quick-add-form { padding: 24px 27px 30px; display: flex; flex-direction: column; gap: 15px; overflow-y: auto; }
 .quick-add-form label { display: flex; flex-direction: column; gap: 7px; }
 .quick-add-form label > span { color: var(--muted); font-size: .75rem; font-weight: 750; }
+.expense-category-field { display: grid; justify-items: start; gap: 7px; }
+.expense-category-field > label { width: 100%; }
+.expense-amount-lookup { font-size: .8125rem; }
+.expense-amount-lookup ul { list-style: none; max-height: 210px; overflow-y: auto; margin: 7px 0 0; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; }
+.expense-amount-lookup li { display: grid; gap: 3px; padding: 8px 0; }
+.expense-amount-lookup li + li { border-top: 1px solid var(--line); }
+.expense-amount-lookup li span { color: var(--muted); overflow-wrap: anywhere; }
 .quick-add-form input, .quick-add-form select, .quick-add-form textarea { width: 100%; min-height: 41px; border: 1px solid var(--line-strong); border-radius: 9px; padding: 0 11px; outline: 0; color: var(--ink); background: var(--surface); font: inherit; font-size: .8125rem; }
 .quick-add-form textarea { min-height: 68px; padding-top: 10px; resize: vertical; }
 .quick-add-form input:focus, .quick-add-form select:focus, .quick-add-form textarea:focus { border-color: var(--teal); box-shadow: 0 0 0 3px color-mix(in srgb, var(--teal) 12%, transparent); }

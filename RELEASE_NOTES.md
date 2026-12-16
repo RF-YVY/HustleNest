@@ -1,6 +1,9 @@
-# HustleNest v4.3.4
+# HustleNest v4.4.0
 
-**Release date:** December 4, 2026
+**December 16, 2026**
 
-- Fixed workspace startup so a failed request no longer hides orders, products, or settings that loaded successfully. Startup retries transient failures, and **Reconnect** is available when part of the workspace fails to load.
-- The toolbar theme switch now changes only the selected theme and keeps unsaved appearance and owner-profile edits. Each theme retains its saved background.
+- Import data directly from Expenses & Cost, Orders, Products, Materials, Customers, and Vendors. Expense previews show suggested vendor links and support group corrections and row-level category choices.
+- Materials imports support preferred vendors. Vendor imports fill blank details on matching records and add new vendors.
+- In Books & banking, preview bank CSVs with signed amounts or separate debit and credit columns before importing statement rows for reconciliation.
+- Review possible duplicate orders, expenses, and losses. In Quick Add, manage expense categories and search saved expenses by exact amount.
+- Sales, Inventory, Profit & Loss, Customers, Period Comparison, and Sales Tax PDFs have clearer summaries and repeating table headers.

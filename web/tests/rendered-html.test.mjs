@@ -163,7 +163,10 @@ test("includes connected business, home, and reporting workspace modules", async
   assert.match(backups, /Back up now/);
   assert.match(backups, /RESTORE/);
   assert.match(backups, /api\/backups/);
-  assert.match(imports, /Import data/);
+  const workspacePage = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
+  assert.match(workspacePage, /<WorkspaceImport types=/);
+  assert.doesNotMatch(settings, /settings-import/);
+  assert.match(imports, /Choose CSV or Excel file/);
   assert.match(imports, /Update matching records and preserve unmapped data/);
   assert.match(imports, /api\/imports\/preview/);
   assert.match(imports, /api\/imports\/execute/);

@@ -93,6 +93,24 @@ class BookkeepingTests(unittest.TestCase):
         self.assertEqual(len(self.snapshot()['bank_rows']),1)
         self.assertEqual(self.snapshot()['metrics']['income'],'0.00')
 
+    def test_bank_export_preview_and_import_agree_without_posting_transactions(self):
+        posted = date.fromisoformat(self.today).strftime('%m/%d/%Y')
+        data = {
+            'account_id': self.account,
+            'csv_text': (
+                'Posting Date,Memo,Withdrawals,Deposits,Transaction ID\n'
+                f'{posted},Supplies,$15.20,,bank-1\n'
+                f'{posted},Deposit,,"$1,200.00",bank-2\n'
+            ),
+        }
+        preview = books.preview_bank_csv(data)
+        self.assertEqual([row['amount'] for row in preview['rows']], ['-15.20', '1200.00'])
+        self.assertEqual(self.snapshot()['bank_rows'], [])
+        self.assertEqual(books.import_bank_rows(data), 2)
+        self.assertEqual(books.import_bank_rows(data), 0)
+        self.assertEqual(len(self.snapshot()['bank_rows']), 2)
+        self.assertEqual(self.snapshot()['metrics']['income'], '0.00')
+
     def test_csv_import_and_matching_are_not_additional_income(self):
         self.post('receipt',20)
         books.import_bank_rows({'account_id':self.account,'csv_text':f'date,description,amount,reference\n{self.today},"Payment, customer",20.00,BANK-1\n'})

@@ -45,6 +45,7 @@ import { HistoryWorkspace } from "./components/history-workspace";
 import { HomeWorkspace } from "./components/home-workspace";
 import { InventoryAdjustmentPanel } from "./components/inventory-adjustment-panel";
 import { MaterialsWorkspace } from "./components/materials-workspace";
+import { WorkspaceImport } from "./components/import-settings-card";
 import { ProductsWorkspace } from "./components/products-workspace";
 import { QuickAddPanel, type EditableRecord, type QuickAddType } from "./components/quick-add-panel";
 import { ReportsWorkspace } from "./components/reports-workspace";
@@ -874,6 +875,13 @@ export default function HustleNestWorkspace() {
             </button>
           </div>
         </header>
+
+        {(["finance", "products", "materials", "orders", "customers", "vendors"] as const).map((view) => activeView === view && (
+          <div className="workspace-import" key={view}>
+            <WorkspaceImport types={view === "finance" ? ["expenses", "losses"] : [view]}
+              onImported={() => setReloadKey((value) => value + 1)} />
+          </div>
+        ))}
 
         {activeView === "home" ? (
           <HomeWorkspace home={home} onNavigate={setActiveView} onOpenOrder={openOrder} onOpenMaterial={openMaterial} onNewOrder={() => startOrder()} onManageGoals={() => setGoalPanelOpen(true)} dashboardSections={settings?.appearance.dashboard_sections} />

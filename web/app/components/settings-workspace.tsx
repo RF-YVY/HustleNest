@@ -30,7 +30,7 @@ import { useEffect, useState } from "react";
 import { bridgeUrl } from "../lib/hustlenest";
 import type { SettingsWorkspaceData } from "../lib/hustlenest";
 import { BackupSettingsCard } from "./backup-settings-card";
-import { ImportSettingsCard } from "./import-settings-card";
+import { DuplicateReviewSettingsCard } from "./duplicate-review-settings-card";
 import { AppearanceSettingsCard } from "./appearance-settings-card";
 import { CloudSyncSettingsCard } from "./cloud-sync-settings-card";
 import { DataHealthSettingsCard } from "./data-health-settings-card";
@@ -42,7 +42,7 @@ const settingJumps = [
   ["settings-data-health", "Data health"],
   ["settings-owner-profile", "Owner profile"],
   ["settings-backups", "Backups & recovery"],
-  ["settings-import", "Import data"],
+  ["settings-duplicates", "Duplicate review"],
   ["settings-appearance", "Appearance & themes"],
   ["settings-dashboard", "Dashboard layout"],
   ["settings-business", "Business identity"],
@@ -265,7 +265,7 @@ export function SettingsWorkspace({ initialSettings, onSettingsUpdated, onNaviga
         <DataHealthSettingsCard onNavigate={(view, id, settingId) => onNavigate?.(view, id, settingId)} />
         {settings ? <OwnerProfileSettingsCard settings={settings} onUpdated={(updated) => onSettingsUpdated?.(updated)} /> : null}
         <BackupSettingsCard />
-        <ImportSettingsCard />
+        <DuplicateReviewSettingsCard />
         {settings ? <AppearanceSettingsCard settings={settings} onUpdated={(updated) => onSettingsUpdated?.(updated)} /> : null}
         <article className="settings-card" id="settings-business">
           <div className="settings-card-heading"><span className="setting-icon"><Building2 size={19} /></span><div><h2>Business identity</h2><p>Brand and home location</p></div>{saveButton("business")}</div>
@@ -317,7 +317,7 @@ export function SettingsWorkspace({ initialSettings, onSettingsUpdated, onNaviga
           <div className="settings-card-heading"><span className="setting-icon violet"><Settings size={19} /></span><div><h2>Configuration health</h2><p>High-level readiness</p></div></div><div className="settings-readiness"><div><strong>{settings?.summary.configured_sections ?? 0}/5</strong><span>sections configured</span></div><i><b style={{ width: `${(settings?.summary.configured_sections ?? 0) / 5 * 100}%` }} /></i></div><div className="settings-privacy neutral"><LockKeyhole size={17} /><span><strong>Revision protected</strong><small>Each save checks for changes made in another window before writing.</small></span></div>
         </article>
         <article className="settings-card settings-summary-card" id="settings-about">
-          <div className="settings-card-heading"><span className="setting-icon"><BadgeInfo size={19} /></span><div><h2>About HustleNest</h2><p>{about?.runtime || "Local browser workspace"}</p></div><button className="secondary-button setting-save" onClick={() => void checkUpdates()} disabled={updateCheck.working}><RefreshCw size={14} />{updateCheck.working ? "Checking…" : "Check updates"}</button></div><div className="settings-readiness"><div><strong>{about?.app_version || "v4.3.4"}</strong><span>application · browser {about?.browser_version || "4.3.4"}</span></div></div>{updateCheck.text ? <div className="update-check-result"><span>{updateCheck.text}</span>{updateCheck.url ? <a href={updateCheck.url} target="_blank" rel="noreferrer">View release <ExternalLink size={13} /></a> : null}</div> : null}<div className="settings-about-links"><a className="secondary-button" href={about?.repository_url || "https://github.com/RF-YVY/HustleNest"} target="_blank" rel="noreferrer">Source <ExternalLink size={13} /></a><a className="secondary-button" href={about?.releases_url || "https://github.com/RF-YVY/HustleNest/releases"} target="_blank" rel="noreferrer">Updates and releases <ExternalLink size={13} /></a></div>
+          <div className="settings-card-heading"><span className="setting-icon"><BadgeInfo size={19} /></span><div><h2>About HustleNest</h2><p>{about?.runtime || "Local browser workspace"}</p></div><button className="secondary-button setting-save" onClick={() => void checkUpdates()} disabled={updateCheck.working}><RefreshCw size={14} />{updateCheck.working ? "Checking…" : "Check updates"}</button></div><div className="settings-readiness"><div><strong>{about?.app_version || "v4.4.0"}</strong><span>application · browser {about?.browser_version || "4.4.0"}</span></div></div>{updateCheck.text ? <div className="update-check-result"><span>{updateCheck.text}</span>{updateCheck.url ? <a href={updateCheck.url} target="_blank" rel="noreferrer">View release <ExternalLink size={13} /></a> : null}</div> : null}<div className="settings-about-links"><a className="secondary-button" href={about?.repository_url || "https://github.com/RF-YVY/HustleNest"} target="_blank" rel="noreferrer">Source <ExternalLink size={13} /></a><a className="secondary-button" href={about?.releases_url || "https://github.com/RF-YVY/HustleNest/releases"} target="_blank" rel="noreferrer">Updates and releases <ExternalLink size={13} /></a></div>
           <section className="settings-experimental-notice" aria-labelledby="experimental-notice-title">
             <h3 id="experimental-notice-title">Experimental software — use at your own risk</h3>
             <p>HustleNest is experimental software. Do not rely on it as your sole system for business operations, bookkeeping, accounting, financial records, tax preparation, or decision-making.</p>

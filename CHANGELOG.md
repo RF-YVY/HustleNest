@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## v4.4.0 — December 16, 2026
+
+- Import CSV or Excel files from the relevant workspaces. Review expense vendor and category assignments before saving, including group corrections and per-row categories.
+- Import materials with preferred vendors and fill missing contact details for existing vendors using exact names or unambiguous aliases.
+- Preview bank statement CSVs before importing rows for reconciliation. Supports signed amounts or separate debit and credit columns.
+- Review possible duplicate orders, expenses, and losses. Quick Add also offers expense category management and an exact-amount lookup.
+- Updated the layout of six PDF reports with clearer summaries, aligned amounts, and repeating table headings.
+
 ## v4.3.4 — December 4, 2026
 
 - Fixed workspace startup so a failed request no longer hides orders, products, or settings that loaded successfully. Startup retries transient failures, and **Reconnect** is available when part of the workspace fails to load.

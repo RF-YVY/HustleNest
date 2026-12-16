@@ -129,6 +129,11 @@ def initialize() -> None:
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS duplicate_reviews (
+                fingerprint TEXT PRIMARY KEY,
+                reviewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
             CREATE TABLE IF NOT EXISTS orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 order_number TEXT NOT NULL UNIQUE,
@@ -311,6 +316,12 @@ def initialize() -> None:
                 auto_record INTEGER NOT NULL DEFAULT 0,
                 notes TEXT NOT NULL DEFAULT '',
                 FOREIGN KEY(vendor_id) REFERENCES vendors(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS expense_category_choices (
+                category_key TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                hidden INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS expenses (

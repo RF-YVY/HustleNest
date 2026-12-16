@@ -2,20 +2,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from html import escape
+from typing import Tuple
 
-from ..data import order_repository, product_repository, settings_repository
-from ..services import finance_service, expense_service, loss_service
-from ..models.order_models import (
-    AppSettings,
-    DashboardSnapshot,
-    Order,
-    OrderReportRow,
-    Product,
-    ProductSalesSummary,
-    CustomerSalesSummary,
-)
+from ..data import order_repository, product_repository
+from ..models.order_models import AppSettings
+from . import expense_service, finance_service, report_layout
 
 
 def zero_sale_details(start_date=None, end_date=None):
@@ -37,17 +29,30 @@ def zero_sale_details(start_date=None, end_date=None):
 
 
 def _zero_sale_html(start, end):
-    from html import escape
     rows = zero_sale_details(start, end)
-    html = "<h2>Completed $0 items / replacement costs</h2><p>Costs below are already included in cost of goods sold; do not deduct again. Uses order date; Shipped means fulfilled.</p><table><tr><th>Order / Customer</th><th>Product</th><th>Qty</th><th>Revenue</th><th>Cost</th><th>Net contribution</th><th>Notes</th></tr>"
+    if not rows:
+        return ""
+    html = (
+        '<h2>Completed $0 items and replacement costs</h2>'
+        '<p class="note">Cost of goods sold already includes the costs below.</p>'
+        f'{report_layout.TABLE}<thead><tr><th>Order / customer</th><th>Product</th>'
+        '<th class="text-right">Qty</th><th class="text-right">Revenue</th><th class="text-right">Cost</th>'
+        '<th class="text-right">Net contribution</th><th>Notes</th></tr></thead><tbody>'
+    )
     for r in rows:
-        html += f"<tr><td>{escape(r['number'])} / {escape(r['customer'])}</td><td>{escape(r['product'])}</td><td>{r['quantity']}</td><td>$0.00</td><td>{_format_currency(r['cost'])}</td><td>{_format_currency(r['profit'])}</td><td>{escape(r['notes'])}</td></tr>"
-    return html + "</table>"
+        html += (
+            f"<tr><td>{escape(r['number'])}<br>{escape(r['customer'])}</td><td>{escape(r['product'])}</td>"
+            f'<td class="text-right">{r["quantity"]}</td><td class="text-right">$0.00</td>'
+            f'<td class="text-right">{_format_currency(r["cost"])}</td>'
+            f'<td class="text-right">{_format_currency(r["profit"])}</td><td>{escape(r["notes"])}</td></tr>'
+        )
+    return html + "</tbody></table>"
 
 
 def _format_currency(amount: float) -> str:
     """Format a number as currency."""
-    return f"${amount:,.2f}"
+    sign = "-" if amount < 0 else ""
+    return f"{sign}${abs(amount):,.2f}"
 
 
 def _format_percent(value: float) -> str:
@@ -150,151 +155,21 @@ def generate_sales_report_html(
 <head>
     <meta charset="UTF-8">
     <title>Sales Report</title>
-    <style>
-        body {{
-            font-family: Arial, sans-serif;
-            font-size: 13px;
-            line-height: 1.4;
-            max-width: 100%;
-            margin: 0;
-            padding: 10px;
-            color: #333;
-        }}
-        h1 {{
-            font-size: 20px;
-            color: #0078d4;
-            border-bottom: 2px solid #0078d4;
-            padding-bottom: 8px;
-            margin-bottom: 10px;
-        }}
-        h2 {{
-            font-size: 16px;
-            color: #444;
-            margin-top: 20px;
-            margin-bottom: 10px;
-        }}
-        .header {{
-            margin-bottom: 10px;
-        }}
-        .period {{
-            color: #666;
-            font-size: 13px;
-            margin-bottom: 15px;
-        }}
-        .summary-grid {{
-            display: table;
-            width: 100%;
-            margin-bottom: 20px;
-        }}
-        .summary-card {{
-            display: inline-block;
-            width: 15%;
-            background: #f5f5f5;
-            padding: 10px;
-            border-radius: 6px;
-            text-align: center;
-            margin-right: 2%;
-            vertical-align: top;
-            box-sizing: border-box;
-        }}
-        .summary-card:last-child {{
-            margin-right: 0;
-        }}
-        .summary-card .value {{
-            font-size: 16px;
-            font-weight: bold;
-            color: #0078d4;
-        }}
-        .summary-card .label {{
-            font-size: 11px;
-            color: #555;
-            margin-top: 4px;
-            font-weight: 500;
-        }}
-        .summary-card .value.paid {{
-            color: #107c10;
-        }}
-        .summary-card .value.unpaid {{
-            color: #ca5010;
-        }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 10px;
-            font-size: 12px;
-        }}
-        th, td {{
-            padding: 6px 8px;
-            text-align: left;
-            border-bottom: 1px solid #ddd;
-        }}
-        th {{
-            background: #f0f0f0;
-            font-weight: bold;
-            font-size: 12px;
-        }}
-        tr:hover {{
-            background: #f9f9f9;
-        }}
-        .text-right {{
-            text-align: right;
-        }}
-        .positive {{
-            color: #107c10;
-        }}
-        .negative {{
-            color: #d13438;
-        }}
-        .footer {{
-            margin-top: 25px;
-            padding-top: 10px;
-            border-top: 1px solid #ddd;
-            font-size: 11px;
-            color: #666;
-        }}
-        @media print {{
-            body {{
-                padding: 0;
-                font-size: 12px;
-            }}
-        }}
-    </style>
+    <style>{report_layout.STYLES}</style>
 </head>
 <body>
-    <div class="header">
-        <h1>{settings.business_name} - Sales Report</h1>
-    </div>
-    <p class="period">Period: {start_date.strftime('%B %d, %Y')} to {end_date.strftime('%B %d, %Y')}</p>
-    
-    <div class="summary-grid">
-        <div class="summary-card">
-            <div class="value">{_format_currency(total_sales)}</div>
-            <div class="label">Total Sales</div>
-        </div>
-        <div class="summary-card">
-            <div class="value paid">{_format_currency(paid_sales)}</div>
-            <div class="label">Paid</div>
-        </div>
-        <div class="summary-card">
-            <div class="value unpaid">{_format_currency(unpaid_sales)}</div>
-            <div class="label">Unpaid</div>
-        </div>
-        <div class="summary-card">
-            <div class="value">{_format_currency(total_cost)}</div>
-            <div class="label">Total Cost</div>
-        </div>
-        <div class="summary-card">
-            <div class="value {'positive' if total_profit >= 0 else 'negative'}">{_format_currency(total_profit)}</div>
-            <div class="label">Profit</div>
-        </div>
-        <div class="summary-card">
-            <div class="value">{margin:.1f}%</div>
-            <div class="label">Margin</div>
-        </div>
-    </div>
+    {report_layout.header("Sales Report", settings.business_name, report_layout.period(start_date, end_date))}
+    {report_layout.metrics([
+        ("Total sales", _format_currency(total_sales), ""),
+        ("Paid sales", _format_currency(paid_sales), "paid"),
+        ("Unpaid sales", _format_currency(unpaid_sales), "unpaid"),
+        ("Total cost", _format_currency(total_cost), ""),
+        ("Gross profit", _format_currency(total_profit), "positive" if total_profit >= 0 else "negative"),
+        ("Gross margin", f"{margin:.1f}%", ""),
+    ])}
     
     <h2>Product Performance</h2>
-    <table>
+    {report_layout.TABLE}
         <thead>
             <tr>
                 <th>Product</th>
@@ -311,7 +186,7 @@ def generate_sales_report_html(
     for product in product_sales[:20]:
         html += f"""
             <tr>
-                <td>{product.product_name}</td>
+                <td>{escape(product.product_name)}</td>
                 <td class="text-right">{product.total_quantity}</td>
                 <td class="text-right">{_format_currency(product.total_sales)}</td>
                 <td class="text-right">{_format_currency(product.total_cost)}</td>
@@ -320,6 +195,10 @@ def generate_sales_report_html(
             </tr>
 """
     
+    if not product_sales:
+        html += '<tr><td class="empty" colspan="6">No product sales in this period.</td></tr>'
+    elif len(product_sales) > 20:
+        html += '<tr><td class="note" colspan="6">Showing the first 20 products.</td></tr>'
     html += """
         </tbody>
     </table>
@@ -328,7 +207,7 @@ def generate_sales_report_html(
     if include_details:
         html += f"""
     <h2>Order Details ({len(orders)} orders)</h2>
-    <table>
+    {report_layout.TABLE}
         <thead>
             <tr>
                 <th>Order #</th>
@@ -343,15 +222,17 @@ def generate_sales_report_html(
         for order in orders[:50]:
             html += f"""
             <tr>
-                <td>{order.order_number}</td>
+                <td>{escape(order.order_number)}</td>
                 <td>{order.order_date.strftime('%Y-%m-%d')}</td>
-                <td>{order.customer_name}</td>
-                <td>{order.status}</td>
+                <td>{escape(order.customer_name)}</td>
+                <td>{escape(order.status)}</td>
                 <td class="text-right">{_format_currency(order.total_amount)}</td>
             </tr>
 """
         
-        if len(orders) > 50:
+        if not orders:
+            html += '<tr><td class="empty" colspan="5">No orders in this period.</td></tr>'
+        elif len(orders) > 50:
             html += f"""
             <tr>
                 <td colspan="5" style="text-align: center; font-style: italic;">
@@ -366,14 +247,12 @@ def generate_sales_report_html(
 """
     
     html += f"""
-    <div class="footer">
-        <p>Generated on {datetime.now().strftime('%B %d, %Y at %I:%M %p')}</p>
-    </div>
+    {_zero_sale_html(start_date, end_date)}
+    {report_layout.footer()}
 </body>
 </html>
 """
     
-    html = html.replace("</body>", _zero_sale_html(start_date, end_date) + "</body>")
     return html
 
 
@@ -407,136 +286,28 @@ def generate_inventory_report_html(settings: AppSettings) -> str:
 <head>
     <meta charset="UTF-8">
     <title>Inventory Report</title>
-    <style>
-        body {{
-            font-family: Arial, sans-serif;
-            font-size: 13px;
-            line-height: 1.4;
-            max-width: 100%;
-            margin: 0;
-            padding: 10px;
-            color: #333;
-        }}
-        h1 {{
-            font-size: 20px;
-            color: #0078d4;
-            border-bottom: 2px solid #0078d4;
-            padding-bottom: 8px;
-        }}
-        h2 {{
-            font-size: 16px;
-            color: #444;
-            margin-top: 20px;
-        }}
-        p {{
-            font-size: 13px;
-        }}
-        .summary-grid {{
-            display: table;
-            width: 100%;
-            margin-bottom: 20px;
-        }}
-        .summary-card {{
-            display: inline-block;
-            width: 23%;
-            background: #f5f5f5;
-            padding: 10px;
-            border-radius: 6px;
-            text-align: center;
-            margin-right: 2%;
-            vertical-align: top;
-            box-sizing: border-box;
-        }}
-        .summary-card:last-child {{
-            margin-right: 0;
-        }}
-        .summary-card .value {{
-            font-size: 18px;
-            font-weight: bold;
-            color: #0078d4;
-        }}
-        .summary-card .label {{
-            font-size: 11px;
-            color: #555;
-            margin-top: 4px;
-            font-weight: 500;
-        }}
-        .alert {{
-            background: #fff4ce;
-            border-left: 4px solid #ffb900;
-            padding: 10px 15px;
-            margin-bottom: 15px;
-            font-size: 12px;
-        }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 10px;
-            font-size: 12px;
-        }}
-        th, td {{
-            padding: 6px 8px;
-            text-align: left;
-            border-bottom: 1px solid #ddd;
-        }}
-        th {{
-            background: #f0f0f0;
-            font-weight: bold;
-            font-size: 12px;
-        }}
-        tr:hover {{
-            background: #f9f9f9;
-        }}
-        .text-right {{
-            text-align: right;
-        }}
-        .low-stock {{
-            color: #d13438;
-            font-weight: bold;
-        }}
-        .footer {{
-            margin-top: 25px;
-            padding-top: 10px;
-            border-top: 1px solid #ddd;
-            font-size: 11px;
-            color: #666;
-        }}
-    </style>
+    <style>{report_layout.STYLES}</style>
 </head>
 <body>
-    <h1>{settings.business_name} - Inventory Report</h1>
-    <p>Generated: {datetime.now().strftime('%B %d, %Y')}</p>
-    
-    <div class="summary-grid">
-        <div class="summary-card">
-            <div class="value">{len(products)}</div>
-            <div class="label">Total Products</div>
-        </div>
-        <div class="summary-card">
-            <div class="value">{sum(p.inventory_count for p in products)}</div>
-            <div class="label">Total Units</div>
-        </div>
-        <div class="summary-card">
-            <div class="value">{_format_currency(total_value)}</div>
-            <div class="label">Inventory Value (Cost)</div>
-        </div>
-        <div class="summary-card">
-            <div class="value">{_format_currency(total_retail)}</div>
-            <div class="label">Retail Value</div>
-        </div>
-    </div>
+    {report_layout.header("Inventory Report", settings.business_name, f"Stock as of {date.today():%b %d, %Y}")}
+    {report_layout.metrics([
+        ("Products", str(len(products)), ""),
+        ("Units in stock", str(sum(p.inventory_count for p in products)), ""),
+        ("Inventory at cost", _format_currency(total_value), ""),
+        ("Inventory at retail", _format_currency(total_retail), ""),
+    ], columns=4)}
 """
     
     if low_stock:
         html += f"""
     <div class="alert">
-        <strong>⚠️ Low Stock Alert:</strong> {len(low_stock)} product(s) at or below reorder threshold ({settings.low_inventory_threshold} units)
+        <strong>Low stock:</strong> {len(low_stock)} {'product' if len(low_stock) == 1 else 'products'} at or below {settings.low_inventory_threshold} units
     </div>
 """
     
-    html += """
+    html += f"""
     <h2>Full Inventory</h2>
-    <table>
+    {report_layout.TABLE}
         <thead>
             <tr>
                 <th>SKU</th>
@@ -559,24 +330,23 @@ def generate_inventory_report_html(settings: AppSettings) -> str:
         
         html += f"""
             <tr>
-                <td>{product.sku}</td>
-                <td>{product.name}</td>
-                <td>{product.status}</td>
+                <td>{escape(product.sku)}</td>
+                <td>{escape(product.name)}</td>
+                <td>{escape(product.status)}</td>
                 <td class="text-right {stock_class}">{product.inventory_count}</td>
                 <td class="text-right">{_format_currency(unit_cost)}</td>
                 <td class="text-right">{_format_currency(product.default_unit_price)}</td>
                 <td class="text-right">{_format_currency(value)}</td>
             </tr>
 """
-    
+
+    if not products:
+        html += '<tr><td class="empty" colspan="7">No products in inventory.</td></tr>'
     html += f"""
         </tbody>
     </table>
     
-    <div class="footer">
-        <p>Low stock threshold: {settings.low_inventory_threshold} units</p>
-        <p>Generated on {datetime.now().strftime('%B %d, %Y at %I:%M %p')}</p>
-    </div>
+    {report_layout.footer(f"Low stock threshold of {settings.low_inventory_threshold} units")}
 </body>
 </html>
 """
@@ -619,183 +389,57 @@ def generate_pnl_report_html(
     # Get expense breakdown
     expense_breakdown = expense_service.get_expense_breakdown(start_date, end_date)
     
-    html = f"""
+    gross_margin = gross_profit / revenue * 100 if revenue > 0 else 0
+    expense_rows = "".join(
+        f'<tr><td>{escape(category)}</td><td class="text-right">{_format_currency(amount)}</td></tr>'
+        for category, amount in sorted(expense_breakdown.items(), key=lambda item: (-item[1], item[0].casefold()))
+    )
+    loss_row = (
+        f'<tr><td>Losses and write-offs</td><td class="text-right negative">{_format_currency(losses)}</td></tr>'
+        if losses > 0 else ""
+    )
+    return f"""
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Profit & Loss Statement</title>
-    <style>
-        body {{
-            font-family: Arial, sans-serif;
-            font-size: 13px;
-            line-height: 1.4;
-            max-width: 100%;
-            margin: 0;
-            padding: 10px;
-            color: #333;
-        }}
-        h1 {{
-            font-size: 20px;
-            color: #0078d4;
-            text-align: center;
-            border-bottom: 2px solid #0078d4;
-            padding-bottom: 8px;
-        }}
-        h2 {{
-            font-size: 16px;
-        }}
-        .period {{
-            text-align: center;
-            color: #666;
-            font-size: 13px;
-            margin-bottom: 20px;
-        }}
-        .section {{
-            margin-bottom: 15px;
-        }}
-        .section-title {{
-            font-weight: bold;
-            font-size: 12px;
-            color: #555;
-            text-transform: uppercase;
-            margin-bottom: 8px;
-            border-bottom: 1px solid #ddd;
-            padding-bottom: 4px;
-        }}
-        .line-item {{
-            display: flex;
-            justify-content: space-between;
-            padding: 6px 0;
-            border-bottom: 1px solid #f0f0f0;
-            font-size: 12px;
-        }}
-        .line-item.indent {{
-            padding-left: 15px;
-        }}
-        .line-item.total {{
-            font-weight: bold;
-            font-size: 13px;
-            border-top: 2px solid #ddd;
-            border-bottom: none;
-            margin-top: 8px;
-            padding-top: 8px;
-        }}
-        .line-item.grand-total {{
-            font-size: 16px;
-            background: #f5f5f5;
-            padding: 12px;
-            margin-top: 15px;
-            border-radius: 6px;
-        }}
-        .positive {{
-            color: #107c10;
-        }}
-        .negative {{
-            color: #d13438;
-        }}
-        .footer {{
-            margin-top: 25px;
-            padding-top: 10px;
-            border-top: 1px solid #ddd;
-            font-size: 11px;
-            color: #666;
-            text-align: center;
-        }}
-    </style>
+    <title>Profit &amp; Loss Statement</title>
+    <style>{report_layout.STYLES}</style>
 </head>
 <body>
-    <h1>{settings.business_name}</h1>
-    <h2 style="text-align: center; margin-top: -10px;">Profit & Loss Statement</h2>
-    <p class="period">{start_date.strftime('%B %d, %Y')} - {end_date.strftime('%B %d, %Y')}</p>
-    
-    <div class="section">
-        <div class="section-title">Revenue</div>
-        <div class="line-item">
-            <span>Sales Revenue</span>
-            <span>{_format_currency(revenue)}</span>
-        </div>
-        <div class="line-item indent" style="color: #107c10;">
-            <span>Paid</span>
-            <span>{_format_currency(paid_sales)}</span>
-        </div>
-        <div class="line-item indent" style="color: #ca5010;">
-            <span>Unpaid</span>
-            <span>{_format_currency(unpaid_sales)}</span>
-        </div>
-        <div class="line-item total">
-            <span>Total Revenue</span>
-            <span>{_format_currency(revenue)}</span>
-        </div>
-    </div>
-    
-    <div class="section">
-        <div class="section-title">Cost of Goods Sold</div>
-        <div class="line-item">
-            <span>Product Costs</span>
-            <span>{_format_currency(cogs)}</span>
-        </div>
-        <div class="line-item total">
-            <span>Total COGS</span>
-            <span>{_format_currency(cogs)}</span>
-        </div>
-    </div>
-    
-    <div class="line-item total" style="font-size: 18px;">
-        <span>Gross Profit</span>
-        <span class="{'positive' if gross_profit >= 0 else 'negative'}">{_format_currency(gross_profit)}</span>
-    </div>
-    <div class="line-item" style="font-size: 15px; color: #666;">
-        <span>Gross Margin</span>
-        <span>{(gross_profit / revenue * 100) if revenue > 0 else 0:.1f}%</span>
-    </div>
-    
-    <div class="section" style="margin-top: 30px;">
-        <div class="section-title">Operating Expenses</div>
-"""
-    
-    for category, amount in expense_breakdown.items():
-        html += f"""
-        <div class="line-item indent">
-            <span>{category}</span>
-            <span>{_format_currency(amount)}</span>
-        </div>
-"""
-    
-    html += f"""
-        <div class="line-item total">
-            <span>Total Expenses</span>
-            <span>{_format_currency(expenses)}</span>
-        </div>
-    </div>
-"""
-    
-    if losses > 0:
-        html += f"""
-    <div class="section">
-        <div class="section-title">Losses & Write-offs</div>
-        <div class="line-item">
-            <span>Total Losses</span>
-            <span class="negative">{_format_currency(losses)}</span>
-        </div>
-    </div>
-"""
-    
-    html += f"""
-    <div class="line-item grand-total">
-        <span>Net Operating Profit</span>
-        <span class="{'positive' if operating_profit >= 0 else 'negative'}">{_format_currency(operating_profit)}</span>
-    </div>
-    
-    <div class="footer">
-        <p>Generated on {datetime.now().strftime('%B %d, %Y at %I:%M %p')}</p>
-    </div>
+    {report_layout.header("Profit & Loss Statement", settings.business_name, report_layout.period(start_date, end_date))}
+    {report_layout.metrics([
+        ("Sales revenue", _format_currency(revenue), ""),
+        ("Gross margin", f"{gross_margin:.1f}%", ""),
+        ("Net operating profit", _format_currency(operating_profit), "positive" if operating_profit >= 0 else "negative"),
+    ])}
+    <h2>Revenue and cost of goods sold</h2>
+    {report_layout.TABLE}
+        <thead><tr><th width="72%">Line item</th><th class="text-right">Amount</th></tr></thead>
+        <tbody>
+            <tr><td>Sales revenue</td><td class="text-right">{_format_currency(revenue)}</td></tr>
+            <tr><td>Paid sales</td><td class="text-right">{_format_currency(paid_sales)}</td></tr>
+            <tr><td>Unpaid sales</td><td class="text-right">{_format_currency(unpaid_sales)}</td></tr>
+            <tr><td>Cost of goods sold</td><td class="text-right">{_format_currency(cogs)}</td></tr>
+            <tr><td class="total">Gross profit</td><td class="text-right total">{_format_currency(gross_profit)}</td></tr>
+        </tbody>
+    </table>
+    <h2>Operating expenses and losses</h2>
+    {report_layout.TABLE}
+        <thead><tr><th width="72%">Category</th><th class="text-right">Amount</th></tr></thead>
+        <tbody>
+            {expense_rows}
+            <tr><td class="total">Total operating expenses</td><td class="text-right total">{_format_currency(expenses)}</td></tr>
+            {loss_row}
+            <tr><td class="grand-total">Net operating profit</td><td class="text-right grand-total">{_format_currency(operating_profit)}</td></tr>
+        </tbody>
+    </table>
+    {_zero_sale_html(start_date, end_date)}
+    {report_layout.footer()}
 </body>
 </html>
 """
-    
-    html = html.replace("</body>", _zero_sale_html(start_date, end_date) + "</body>")
-    return html
+
 
 
 def generate_customer_report_html(
@@ -828,112 +472,18 @@ def generate_customer_report_html(
 <head>
     <meta charset="UTF-8">
     <title>Customer Report</title>
-    <style>
-        body {{
-            font-family: Arial, sans-serif;
-            font-size: 13px;
-            line-height: 1.4;
-            max-width: 100%;
-            margin: 0;
-            padding: 10px;
-            color: #333;
-        }}
-        h1 {{
-            font-size: 20px;
-            color: #0078d4;
-            border-bottom: 2px solid #0078d4;
-            padding-bottom: 8px;
-        }}
-        h2 {{
-            font-size: 16px;
-        }}
-        .period {{
-            color: #666;
-            font-size: 13px;
-            margin-bottom: 15px;
-        }}
-        .summary-grid {{
-            display: table;
-            width: 100%;
-            margin-bottom: 20px;
-        }}
-        .summary-card {{
-            display: inline-block;
-            width: 31%;
-            background: #f5f5f5;
-            padding: 10px;
-            border-radius: 6px;
-            text-align: center;
-            margin-right: 2%;
-            vertical-align: top;
-            box-sizing: border-box;
-        }}
-        .summary-card:last-child {{
-            margin-right: 0;
-        }}
-        .summary-card .value {{
-            font-size: 18px;
-            font-weight: bold;
-            color: #0078d4;
-        }}
-        .summary-card .label {{
-            font-size: 11px;
-            color: #555;
-            margin-top: 4px;
-            font-weight: 500;
-        }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 10px;
-            font-size: 12px;
-        }}
-        th, td {{
-            padding: 6px 8px;
-            text-align: left;
-            border-bottom: 1px solid #ddd;
-        }}
-        th {{
-            background: #f0f0f0;
-            font-weight: bold;
-            font-size: 12px;
-        }}
-        tr:hover {{
-            background: #f9f9f9;
-        }}
-        .text-right {{
-            text-align: right;
-        }}
-        .footer {{
-            margin-top: 25px;
-            padding-top: 10px;
-            border-top: 1px solid #ddd;
-            font-size: 11px;
-            color: #666;
-        }}
-    </style>
+    <style>{report_layout.STYLES}</style>
 </head>
 <body>
-    <h1>{settings.business_name} - Customer Report</h1>
-    <p class="period">Period: {start_date.strftime('%B %d, %Y')} to {end_date.strftime('%B %d, %Y')}</p>
-    
-    <div class="summary-grid">
-        <div class="summary-card">
-            <div class="value">{len(customers)}</div>
-            <div class="label">Total Customers</div>
-        </div>
-        <div class="summary-card">
-            <div class="value">{total_orders}</div>
-            <div class="label">Total Orders</div>
-        </div>
-        <div class="summary-card">
-            <div class="value">{_format_currency(total_revenue)}</div>
-            <div class="label">Total Revenue</div>
-        </div>
-    </div>
+    {report_layout.header("Customer Report", settings.business_name, report_layout.period(start_date, end_date))}
+    {report_layout.metrics([
+        ("Customers", str(len(customers)), ""),
+        ("Orders", str(total_orders), ""),
+        ("Total revenue", _format_currency(total_revenue), ""),
+    ])}
     
     <h2>Customer Sales Ranking</h2>
-    <table>
+    {report_layout.TABLE}
         <thead>
             <tr>
                 <th>#</th>
@@ -952,7 +502,7 @@ def generate_customer_report_html(
         html += f"""
             <tr>
                 <td>{i}</td>
-                <td>{customer.customer_name}</td>
+                <td>{escape(customer.customer_name)}</td>
                 <td class="text-right">{customer.order_count}</td>
                 <td class="text-right">{_format_currency(customer.total_sales)}</td>
                 <td class="text-right">{_format_currency(customer.average_order)}</td>
@@ -960,13 +510,15 @@ def generate_customer_report_html(
             </tr>
 """
     
+    if not customers:
+        html += '<tr><td class="empty" colspan="6">No customers with sales in this period.</td></tr>'
+    elif len(customers) > 50:
+        html += '<tr><td class="note" colspan="6">Showing the top 50 customers by sales.</td></tr>'
     html += f"""
         </tbody>
     </table>
     
-    <div class="footer">
-        <p>Generated on {datetime.now().strftime('%B %d, %Y at %I:%M %p')}</p>
-    </div>
+    {report_layout.footer()}
 </body>
 </html>
 """
@@ -1015,7 +567,7 @@ def generate_comparison_report_html(
         if previous == 0:
             if current == 0:
                 return 0.0, "0%"
-            return 100.0, "+100%"
+            return 0.0, "N/A"
         change = ((current - previous) / abs(previous)) * 100
         sign = "+" if change > 0 else ""
         return change, f"{sign}{change:.1f}%"
@@ -1024,6 +576,9 @@ def generate_comparison_report_html(
     profit_change, profit_change_str = calc_change(p1_profit, p2_profit)
     order_change, order_change_str = calc_change(p1_orders, p2_orders)
     expense_change, expense_change_str = calc_change(p1_expenses, p2_expenses)
+    _, cost_change_str = calc_change(p1_cost, p2_cost)
+    changes = (rev_change_str, profit_change_str, expense_change_str, order_change_str, cost_change_str)
+    change_note = "N/A indicates a zero baseline." if "N/A" in changes else ""
     
     html = f"""
 <!DOCTYPE html>
@@ -1031,118 +586,61 @@ def generate_comparison_report_html(
 <head>
     <meta charset="UTF-8">
     <title>Period Comparison Report</title>
-    <style>
-        body {{
-            font-family: Arial, sans-serif;
-            font-size: 13px;
-            line-height: 1.4;
-            max-width: 100%;
-            margin: 0;
-            padding: 10px;
-            color: #333;
-        }}
-        h1 {{
-            font-size: 20px;
-            color: #0078d4;
-            border-bottom: 2px solid #0078d4;
-            padding-bottom: 8px;
-        }}
-        p {{
-            font-size: 13px;
-        }}
-        .comparison-table {{
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 15px;
-            font-size: 12px;
-        }}
-        .comparison-table th, .comparison-table td {{
-            padding: 8px 10px;
-            text-align: right;
-            border-bottom: 1px solid #ddd;
-        }}
-        .comparison-table th:first-child, .comparison-table td:first-child {{
-            text-align: left;
-            font-weight: bold;
-        }}
-        .comparison-table thead th {{
-            background: #f0f0f0;
-            font-size: 12px;
-        }}
-        .positive {{
-            color: #107c10;
-        }}
-        .negative {{
-            color: #d13438;
-        }}
-        .change-cell {{
-            font-weight: bold;
-        }}
-        .footer {{
-            margin-top: 25px;
-            padding-top: 10px;
-            border-top: 1px solid #ddd;
-            font-size: 11px;
-            color: #666;
-        }}
-    </style>
+    <style>{report_layout.STYLES}</style>
 </head>
 <body>
-    <h1>{settings.business_name} - Period Comparison</h1>
-    <p>Comparing <strong>{period1_label}</strong> vs <strong>{period2_label}</strong></p>
+    {report_layout.header("Period Comparison", settings.business_name, f"{period1_label} vs {period2_label}")}
     
-    <table class="comparison-table">
+    {report_layout.TABLE}
         <thead>
             <tr>
                 <th>Metric</th>
-                <th>{period1_label}</th>
-                <th>{period2_label}</th>
-                <th>Change</th>
+                <th class="text-right">{escape(period1_label)}<br>{report_layout.period(period1_start, period1_end)}</th>
+                <th class="text-right">{escape(period2_label)}<br>{report_layout.period(period2_start, period2_end)}</th>
+                <th class="text-right">Change</th>
             </tr>
         </thead>
         <tbody>
             <tr>
                 <td>Revenue</td>
-                <td>{_format_currency(p1_revenue)}</td>
-                <td>{_format_currency(p2_revenue)}</td>
-                <td class="change-cell {'positive' if rev_change >= 0 else 'negative'}">{rev_change_str}</td>
+                <td class="text-right">{_format_currency(p1_revenue)}</td>
+                <td class="text-right">{_format_currency(p2_revenue)}</td>
+                <td class="text-right {'positive' if rev_change > 0 else 'negative' if rev_change < 0 else ''}">{rev_change_str}</td>
             </tr>
             <tr>
                 <td>Cost of Goods</td>
-                <td>{_format_currency(p1_cost)}</td>
-                <td>{_format_currency(p2_cost)}</td>
-                <td class="change-cell">{calc_change(p1_cost, p2_cost)[1]}</td>
+                <td class="text-right">{_format_currency(p1_cost)}</td>
+                <td class="text-right">{_format_currency(p2_cost)}</td>
+                <td class="text-right">{cost_change_str}</td>
             </tr>
             <tr>
                 <td>Gross Profit</td>
-                <td>{_format_currency(p1_profit)}</td>
-                <td>{_format_currency(p2_profit)}</td>
-                <td class="change-cell {'positive' if profit_change >= 0 else 'negative'}">{profit_change_str}</td>
+                <td class="text-right">{_format_currency(p1_profit)}</td>
+                <td class="text-right">{_format_currency(p2_profit)}</td>
+                <td class="text-right {'positive' if profit_change > 0 else 'negative' if profit_change < 0 else ''}">{profit_change_str}</td>
             </tr>
             <tr>
                 <td>Expenses</td>
-                <td>{_format_currency(p1_expenses)}</td>
-                <td>{_format_currency(p2_expenses)}</td>
-                <td class="change-cell {'negative' if expense_change > 0 else 'positive'}">{expense_change_str}</td>
+                <td class="text-right">{_format_currency(p1_expenses)}</td>
+                <td class="text-right">{_format_currency(p2_expenses)}</td>
+                <td class="text-right {'negative' if expense_change > 0 else 'positive' if expense_change < 0 else ''}">{expense_change_str}</td>
             </tr>
             <tr>
                 <td>Order Count</td>
-                <td>{p1_orders}</td>
-                <td>{p2_orders}</td>
-                <td class="change-cell {'positive' if order_change >= 0 else 'negative'}">{order_change_str}</td>
+                <td class="text-right">{p1_orders}</td>
+                <td class="text-right">{p2_orders}</td>
+                <td class="text-right {'positive' if order_change > 0 else 'negative' if order_change < 0 else ''}">{order_change_str}</td>
             </tr>
             <tr>
                 <td>Avg Order Value</td>
-                <td>{_format_currency(p1_revenue / p1_orders if p1_orders > 0 else 0)}</td>
-                <td>{_format_currency(p2_revenue / p2_orders if p2_orders > 0 else 0)}</td>
-                <td class="change-cell">-</td>
+                <td class="text-right">{_format_currency(p1_revenue / p1_orders if p1_orders > 0 else 0)}</td>
+                <td class="text-right">{_format_currency(p2_revenue / p2_orders if p2_orders > 0 else 0)}</td>
+                <td class="text-right">-</td>
             </tr>
         </tbody>
     </table>
     
-    <div class="footer">
-        <p>Generated on {datetime.now().strftime('%B %d, %Y at %I:%M %p')}</p>
-    </div>
+    {report_layout.footer(change_note)}
 </body>
 </html>
 """

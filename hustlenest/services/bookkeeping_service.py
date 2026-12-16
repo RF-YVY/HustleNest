@@ -5,8 +5,11 @@ Historical cumulative payment flags are not silently converted to dated receipts
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
+import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -283,19 +286,87 @@ def reverse_transaction(payload):
         return transaction_id
 
 
+BANK_CSV_HEADERS = {
+    'date': ('date', 'posting date', 'posted date', 'post date', 'transaction date'),
+    'description': ('description', 'transaction description', 'memo', 'payee', 'details', 'name'),
+    'reference': ('reference', 'transaction id', 'reference number', 'transaction reference', 'fitid'),
+    'amount': ('amount', 'transaction amount', 'amount usd'),
+    'debit': ('debit', 'debit amount', 'withdrawal', 'withdrawals'),
+    'credit': ('credit', 'credit amount', 'deposit', 'deposits'),
+}
+
+
+def _statement_amount(value):
+    text = str(value or '').strip()
+    if text.startswith('(') and text.endswith(')'):
+        text = '-' + text[1:-1]
+    if not re.fullmatch(r'[+-]?\s*\$?\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?', text):
+        raise ValueError('Enter a valid USD amount.')
+    return cents(text.replace('$', '').replace(',', '').replace(' ', ''))
+
+
+def _statement_csv_rows(text, reverse_amounts=False):
+    if not isinstance(text, str) or len(text.encode('utf-8')) > 2_000_000:
+        raise ValueError('Statement CSV must be under 2 MB.')
+    reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff'), newline=''), strict=True)
+    try:
+        headers = {}
+        for header in reader.fieldnames or []:
+            key = ' '.join(re.findall(r'[^\W_]+', header.casefold()))
+            if key and key in headers:
+                raise ValueError(f'Duplicate statement column: {header}.')
+            headers[key] = header
+        columns = {field: next((headers[alias] for alias in aliases if alias in headers), None)
+                   for field, aliases in BANK_CSV_HEADERS.items()}
+        if not all(columns[field] for field in ('date', 'description', 'reference')):
+            raise ValueError('CSV needs a date, description, and unique transaction reference or ID column.')
+        if not (columns['amount'] or columns['debit'] and columns['credit']):
+            raise ValueError('CSV needs an amount column or both debit and credit columns.')
+        rows = []
+        for row in reader:
+            if None in row:
+                raise ValueError(f'CSV line {reader.line_num} contains extra columns.')
+            if not any(str(value or '').strip() for value in row.values()):
+                continue
+            if len(rows) >= 5000:
+                raise ValueError('Import at most 5,000 statement rows at a time.')
+            try:
+                raw_date = (row.get(columns['date']) or '').strip()
+                transaction_date = (datetime.strptime(raw_date, '%m/%d/%Y').date().isoformat()
+                                    if '/' in raw_date else day(raw_date))
+                if columns['amount']:
+                    amount = _statement_amount(row.get(columns['amount']))
+                    if reverse_amounts:
+                        amount = -amount
+                else:
+                    debit = abs(_statement_amount(row.get(columns['debit']) or '0'))
+                    credit = abs(_statement_amount(row.get(columns['credit']) or '0'))
+                    if debit and credit:
+                        raise ValueError('A row cannot have both a debit and credit.')
+                    amount = credit - debit
+                description = (row.get(columns['description']) or '').strip()[:1000]
+                reference = (row.get(columns['reference']) or '').strip()[:500]
+                if not description or not reference or not amount:
+                    raise ValueError('A description, reference and nonzero amount are required.')
+                rows.append(dict(date=transaction_date, description=description, amount=money(amount), reference=reference))
+            except ValueError as exc:
+                raise ValueError(f'CSV line {reader.line_num}: {exc}') from exc
+    except csv.Error as exc:
+        raise ValueError(f'Invalid statement CSV near line {reader.line_num}.') from exc
+    if not rows:
+        raise ValueError('The statement CSV has no transactions.')
+    return rows
+
+
+def preview_bank_csv(payload):
+    rows = _statement_csv_rows(payload.get('csv_text', ''), payload.get('reverse_amounts') is True)
+    return {'row_count': len(rows), 'rows': rows[:10]}
+
+
 def import_bank_rows(payload):
     rows = payload.get('rows', [])
-    if payload.get('csv_text'):
-        import csv
-        import io
-        text = str(payload['csv_text'])
-        if len(text) > 2_000_000:
-            raise ValueError('Statement CSV must be under 2 MB.')
-        reader = csv.DictReader(io.StringIO(text.lstrip('\ufeff')))
-        required = {'date', 'description', 'amount', 'reference'}
-        if not reader.fieldnames or not required.issubset({name.strip().lower() for name in reader.fieldnames}):
-            raise ValueError('CSV needs date, description, amount, and reference columns.')
-        rows = [{str(key).strip().lower(): value for key, value in row.items() if key} for row in reader]
+    if 'csv_text' in payload:
+        rows = _statement_csv_rows(payload['csv_text'], payload.get('reverse_amounts') is True)
 
     if not isinstance(rows, list) or not 0 < len(rows) <= 5000:
         raise ValueError('Import between 1 and 5,000 statement rows.')

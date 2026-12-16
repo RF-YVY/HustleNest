@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import mimetypes
 import secrets
 import shutil
@@ -42,7 +43,7 @@ from .data.database import close_database_for_replacement, create_connection, ge
 from .models.order_models import BusinessGoal, CostComponent, CRMContact, CRMInteraction, DocumentRecord, Expense, GoalCheckpoint, LossRecord, Material, Order, OrderItem, PaymentOption, Product, RecurringExpense, Vendor
 from .browser_launcher import available_browsers, launch_configured_browser
 from .versioning import APP_VERSION, RELEASES_URL, REPOSITORY_URL, check_for_updates
-from .services import bookkeeping_service, cloud_sync_service, crm_service, finance_service, goal_service, import_service, order_service, report_service, soft_delete_service
+from .services import bookkeeping_service, cloud_sync_service, crm_service, duplicate_review_service, finance_import_service, finance_service, goal_service, import_service, order_service, report_service, soft_delete_service
 
 
 LOGGER = logging.getLogger("hustlenest.web_bridge")
@@ -962,7 +963,7 @@ def about_workspace() -> dict[str, str]:
     return {
         "app_name": "HustleNest",
         "app_version": APP_VERSION,
-        "browser_version": "4.3.4",
+        "browser_version": "4.4.0",
         "repository_url": REPOSITORY_URL,
         "releases_url": RELEASES_URL,
         "runtime": "Local Python backend + browser UI",
@@ -1090,8 +1091,9 @@ def report_download(query: dict[str, list[str]]) -> BinaryDownload:
                 p1_start, p1_end, p1_label = start, end, label
                 p2_end = start - timedelta(days=1)
                 p2_start = p2_end - timedelta(days=(end - start).days)
-                p2_label = f"{p2_start.isoformat()} to {p2_end.isoformat()}"
-                html = report_service.generate_comparison_report_html(p1_start, p1_end, p2_start, p2_end, p1_label, p2_label, settings)
+                html = report_service.generate_comparison_report_html(
+                    p1_start, p1_end, p2_start, p2_end, p1_label, "Previous period", settings,
+                )
             filename = f"{business}_{report_labels[kind]}_{label_stem}.pdf"
             path = root / filename
             order_service._write_pdf_from_html(html, path)
@@ -2754,24 +2756,40 @@ def _browser_import_file(payload: dict[str, Any], folder: Path) -> tuple[Path, b
 
 def _import_type(payload: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
     import_type = str(payload.get("import_type", "")).strip().casefold()
-    fields = import_service.get_field_definitions(import_type)
+    fields = {
+        "expenses": finance_import_service.EXPENSE_FIELDS,
+        "losses": finance_import_service.FIELDS,
+    }.get(import_type) or import_service.get_field_definitions(import_type)
     if not fields:
-        raise BridgeError("validation_failed", "Choose products, orders, or customers.", HTTPStatus.BAD_REQUEST, {"import_type": "unsupported"})
+        raise BridgeError("validation_failed", "Choose expenses, orders, losses, products, materials, vendors, or customers.", HTTPStatus.BAD_REQUEST, {"import_type": "unsupported"})
     return import_type, fields
 
 
 def preview_browser_import(payload: dict[str, Any]) -> dict[str, Any]:
     import_type, fields = _import_type(payload)
+    default_category = ""
     with TemporaryDirectory(prefix="hustlenest-import-") as temporary:
         path, content = _browser_import_file(payload, Path(temporary))
         try:
-            if path.suffix == ".csv":
+            if import_type in {"expenses", "losses"}:
+                columns, data, source_detail, suggested, default_category = finance_import_service.read_file(path, fields)
+                rows = [row for _, row in data[:10]]
+                auto_mappings = {index: field for field, index in suggested.items()}
+            elif path.suffix == ".csv":
                 columns, rows, source_detail = import_service.read_csv_preview(str(path), max_rows=10)
             else:
                 columns, rows, source_detail = import_service.read_excel_preview(str(path), max_rows=10)
         except (ImportError, OSError, ValueError) as exc:
             raise BridgeError("invalid_import_file", str(exc), HTTPStatus.BAD_REQUEST, {"file": "unreadable"}) from exc
-    auto_mappings = {mapping.source_column: mapping.target_field for mapping in import_service.auto_map_columns(columns, fields)}
+    if not default_category:
+        auto_mappings = {mapping.source_column: mapping.target_field for mapping in import_service.auto_map_columns(columns, fields)}
+    vendors = vendor_repository.list_vendors() if import_type == "expenses" else []
+    file_name = Path(str(payload["file"].get("name", ""))).name
+    title = " ".join(re.findall(r"[^\W_]+", Path(file_name).stem.casefold())).removeprefix("the ")
+    matches = [vendor.id for vendor in vendors if (
+        name := " ".join(re.findall(r"[^\W_]+", vendor.name.casefold())).removeprefix("the ").removesuffix(" llc")
+    ) and (title == name or title.startswith(name + " "))]
+    categories = sorted(set(expense_repository.list_category_choices()) | {default_category}) if import_type == "expenses" else []
     return {
         "import_type": import_type,
         "file": {"name": Path(str(payload["file"].get("name", ""))).name, "size_bytes": len(content), "source_detail": source_detail},
@@ -2780,6 +2798,10 @@ def preview_browser_import(payload: dict[str, Any]) -> dict[str, Any]:
             for column in columns
         ],
         "preview_rows": rows,
+        "default_category": default_category,
+        "default_vendor": matches[0] if len(matches) == 1 else None,
+        "vendors": [{"id": vendor.id, "name": vendor.name} for vendor in vendors],
+        "categories": categories,
         "fields": [
             {"name": name, "label": definition.get("label", name), "required": bool(definition.get("required")), "type": definition.get("type", "text")}
             for name, definition in fields.items()
@@ -2787,7 +2809,7 @@ def preview_browser_import(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def execute_browser_import(payload: dict[str, Any]) -> dict[str, Any]:
+def execute_browser_import(payload: dict[str, Any], *, review: bool = False) -> dict[str, Any]:
     import_type, fields = _import_type(payload)
     raw_mappings = payload.get("mappings")
     if not isinstance(raw_mappings, list):
@@ -2814,8 +2836,11 @@ def execute_browser_import(payload: dict[str, Any]) -> dict[str, Any]:
 
     with TemporaryDirectory(prefix="hustlenest-import-") as temporary:
         path, _ = _browser_import_file(payload, Path(temporary))
+        finance_import = import_type in {"expenses", "losses"}
         try:
-            if path.suffix == ".csv":
+            if finance_import:
+                columns, data, _, _, suggested_category = finance_import_service.read_file(path, fields)
+            elif path.suffix == ".csv":
                 columns, _, _ = import_service.read_csv_preview(str(path), max_rows=1)
             else:
                 columns, _, _ = import_service.read_excel_preview(str(path), max_rows=1)
@@ -2823,15 +2848,49 @@ def execute_browser_import(payload: dict[str, Any]) -> dict[str, Any]:
             raise BridgeError("invalid_import_file", str(exc), HTTPStatus.BAD_REQUEST, {"file": "unreadable"}) from exc
         if any(mapping.source_column >= len(columns) for mapping in mappings):
             raise BridgeError("validation_failed", "A mapped column no longer exists in the selected file.", HTTPStatus.BAD_REQUEST, {"mappings": "source_out_of_range"})
-        importer = {
-            "products": import_service.import_products,
-            "orders": import_service.import_orders,
-            "customers": import_service.import_customers,
-        }[import_type]
+        if finance_import:
+            category = _optional_text(payload, "default_category", 120) or suggested_category
+        skip_duplicates = bool(payload.get("skip_duplicates", True))
         with MUTATION_LOCK:
+            if finance_import:
+                vendors = vendor_repository.list_vendors() if import_type == "expenses" else []
+                vendor_ids = {vendor.id for vendor in vendors}
+                default_vendor = payload.get("default_vendor")
+                vendor_groups = payload.get("vendor_groups", {})
+                category_groups = payload.get("category_groups", {})
+                vendor_categories = payload.get("vendor_categories", {})
+                row_categories = payload.get("row_categories", {})
+                if (not isinstance(vendor_groups, dict) or not isinstance(category_groups, dict)
+                    or not isinstance(vendor_categories, dict)
+                    or not isinstance(row_categories, dict)
+                    or any(value is not None and (type(value) is not int or value not in vendor_ids)
+                           for value in [default_vendor, *vendor_groups.values()])
+                    or any(not isinstance(value, str) or not 1 <= len(value.strip()) <= 120
+                           for value in [*category_groups.values(), *vendor_categories.values(), *row_categories.values()])):
+                    raise BridgeError("validation_failed", "Choose valid vendors and categories for this import.", HTTPStatus.BAD_REQUEST)
+                resolved = finance_import_service.resolve_rows(
+                    import_type, data, mappings, category, vendors, default_vendor, vendor_groups,
+                    {key: value.strip() for key, value in category_groups.items()},
+                    {key: value.strip() for key, value in vendor_categories.items()},
+                    {key: value.strip() for key, value in row_categories.items()},
+                )
+                if review:
+                    return {"rows": [item for item, _ in resolved]}
+            elif review:
+                raise BridgeError("validation_failed", "Row review is available for expenses and losses.", HTTPStatus.BAD_REQUEST)
             safety_workspace = create_browser_backup(guard_revision=False)
             safety_backup = safety_workspace["backups"][0]["filename"] if safety_workspace["backups"] else ""
-            result = importer(str(path), mappings, bool(payload.get("skip_duplicates", True)))
+            if finance_import:
+                result = finance_import_service.import_rows(import_type, resolved, skip_duplicates)
+            else:
+                importer = {
+                    "products": import_service.import_products,
+                    "orders": import_service.import_orders,
+                    "customers": import_service.import_customers,
+                    "materials": import_service.import_materials,
+                    "vendors": import_service.import_vendors,
+                }[import_type]
+                result = importer(str(path), mappings, skip_duplicates)
             _log_system_event("Data imported", f"{import_type.title()} import completed: {result.imported_count} imported, {result.skipped_count} skipped, {result.error_count} errors.")
     return {
         "success": result.success,
@@ -2843,6 +2902,40 @@ def execute_browser_import(payload: dict[str, Any]) -> dict[str, Any]:
         "messages_truncated": len(result.errors) > 100 or len(result.warnings) > 100,
         "safety_backup": safety_backup,
     }
+
+
+def duplicate_review(payload: dict[str, Any], *, resolve: bool = False) -> dict[str, Any]:
+    from itertools import islice
+
+    kind = payload.get("type")
+    if not isinstance(kind, str) or kind not in duplicate_review_service.QUERIES:
+        raise BridgeError("validation_failed", "Choose orders, expenses, or losses.", HTTPStatus.BAD_REQUEST)
+    with MUTATION_LOCK:
+        candidates = duplicate_review_service.candidates(kind)
+        if not resolve:
+            pairs = list(islice(candidates, 101))
+            return {"pairs": pairs[:100], "has_more": len(pairs) > 100}
+        fingerprint = payload.get("fingerprint")
+        if not isinstance(fingerprint, str) or len(fingerprint) != 64:
+            raise BridgeError("validation_failed", "Choose a duplicate pair to review.", HTTPStatus.BAD_REQUEST)
+        pair = next((item for item in candidates if item["fingerprint"] == fingerprint), None)
+        if pair is None:
+            raise BridgeError("record_conflict", "These records changed since the scan. Scan again to continue.", HTTPStatus.CONFLICT)
+        action = payload.get("action")
+        if action == "keep":
+            duplicate_review_service.approve(fingerprint)
+            _log_system_event("Duplicate reviewed", f"Kept both {kind} records #{pair['records'][0]['id']} and #{pair['records'][1]['id']}.")
+            return {"kept": True}
+        record_id = payload.get("record_id")
+        if action != "remove" or type(record_id) is not int or record_id not in {row["id"] for row in pair["records"]}:
+            raise BridgeError("validation_failed", "Choose which record to remove.", HTTPStatus.BAD_REQUEST)
+        if kind == "order":
+            result = move_record_to_trash(kind, record_id, {})
+        else:
+            create_browser_backup(guard_revision=False)
+            result = delete_operational_entry(kind, record_id, {})
+        _log_system_event("Duplicate removed", f"Removed {kind} record #{record_id} after duplicate review.")
+        return result
 
 
 def _backup_folder() -> Path:
@@ -4365,6 +4458,7 @@ class BridgeApplication:
                     "/api/books/reverse": bookkeeping_service.reverse_transaction,
                     "/api/books/journal": bookkeeping_service.post_adjustment,
                     "/api/books/import": bookkeeping_service.import_bank_rows,
+                    "/api/books/import-preview": bookkeeping_service.preview_bank_csv,
                     "/api/books/correct-import": bookkeeping_service.correct_bank_row,
                     "/api/books/match": bookkeeping_service.match_bank_row,
                     "/api/books/unmatch": bookkeeping_service.unmatch_bank_row,
@@ -4476,6 +4570,35 @@ class BridgeApplication:
             return HTTPStatus.OK, preview_browser_import(body or {})
         if method == "POST" and path == "/api/imports/execute":
             return HTTPStatus.OK, execute_browser_import(body or {})
+        if method == "POST" and path == "/api/imports/review":
+            return HTTPStatus.OK, execute_browser_import(body or {}, review=True)
+        if method == "POST" and path == "/api/duplicates/scan":
+            return HTTPStatus.OK, duplicate_review(body or {})
+        if method == "POST" and path == "/api/duplicates/resolve":
+            return HTTPStatus.OK, duplicate_review(body or {}, resolve=True)
+        if path == "/api/expenses/amount-search" and method == "GET":
+            amount = parse_qs(parsed.query).get("amount", [""])[0].strip()
+            try:
+                cents = bookkeeping_service.cents(amount)
+                if cents <= 0:
+                    raise ValueError()
+            except ValueError:
+                raise BridgeError("validation_failed", "Enter a positive amount with up to two decimal places.", HTTPStatus.BAD_REQUEST) from None
+            matches = expense_repository.list_expenses(amount_cents=cents, limit=51)
+            vendors = {vendor.id: vendor.name for vendor in vendor_repository.list_vendors()} if matches else {}
+            return HTTPStatus.OK, {"has_more": len(matches) > 50, "matches": [
+                {"id": item.id, "date": item.expense_date.isoformat(), "category": item.category,
+                 "description": item.description, "vendor": vendors.get(item.vendor_id, "")}
+                for item in matches[:50]
+            ]}
+        if path == "/api/expense-categories" and method in {"GET", "PUT", "DELETE"}:
+            with MUTATION_LOCK:
+                if method != "GET":
+                    name = (body or {}).get("category")
+                    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
+                        raise BridgeError("validation_failed", "Enter a category of 1 to 120 characters.", HTTPStatus.BAD_REQUEST)
+                    expense_repository.set_category_choice(name.strip(), hidden=method == "DELETE")
+                return HTTPStatus.OK, {"categories": expense_repository.list_category_choices()}
         if method == "POST" and path == "/api/quick-add":
             return HTTPStatus.CREATED, create_quick_entry(body or {})
         if method == "POST" and path == "/api/orders":

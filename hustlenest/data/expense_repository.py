@@ -10,6 +10,35 @@ from .database import create_connection
 _DATE_FORMAT = "%Y-%m-%d"
 
 
+def list_category_choices() -> List[str]:
+    with create_connection() as connection:
+        used = connection.execute("SELECT DISTINCT category FROM expenses ORDER BY category").fetchall()
+        choices = connection.execute("SELECT category_key, name, hidden FROM expense_category_choices").fetchall()
+
+    names: dict[str, str] = {}
+    for row in used:
+        name = row["category"].strip()
+        if name:
+            names.setdefault(name.casefold(), name)
+    for row in choices:
+        if row["hidden"]:
+            names.pop(row["category_key"], None)
+        else:
+            names[row["category_key"]] = row["name"]
+    return sorted(names.values(), key=str.casefold)
+
+
+def set_category_choice(name: str, *, hidden: bool) -> None:
+    with create_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO expense_category_choices (category_key, name, hidden) VALUES (?, ?, ?)
+            ON CONFLICT(category_key) DO UPDATE SET name = excluded.name, hidden = excluded.hidden
+            """,
+            (name.casefold(), name, int(hidden)),
+        )
+
+
 def _parse_date(value: Optional[str]) -> Optional[date]:
     if not value:
         return None
@@ -57,6 +86,7 @@ def _row_to_recurring(row) -> RecurringExpense:
 
 def list_expenses(
     *,
+    amount_cents: Optional[int] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     categories: Optional[Iterable[str]] = None,
@@ -65,6 +95,9 @@ def list_expenses(
 ) -> List[Expense]:
     conditions = []
     params: List[object] = []
+    if amount_cents is not None:
+        conditions.append("ROUND(amount * 100) = ?")
+        params.append(amount_cents)
 
     if start_date:
         conditions.append("expense_date >= ?")

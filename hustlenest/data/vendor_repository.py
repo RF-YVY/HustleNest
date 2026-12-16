@@ -1,10 +1,30 @@
 from __future__ import annotations
 
+import re
 from typing import List, Optional
 
 from ..models.order_models import Vendor
 from .database import create_connection
 
+
+def vendor_name_key(value: str) -> str:
+    value = re.sub(r"^\s*\([a-z0-9-]{2,12}\)\s*", "", value.casefold())
+    value = " ".join(re.findall(r"[^\W_]+", value))
+    return re.sub(r"\s+(?:llc|inc|ltd|corp|limited)$", "", value)
+
+
+def resolve_vendor_name(name: str, vendors: list[tuple[int, str]]) -> tuple[int | None, str]:
+    exact = " ".join(name.casefold().split())
+    if not exact:
+        return None, "blank"
+    candidates = [vendor_id for vendor_id, label in vendors if " ".join(label.casefold().split()) == exact]
+    if candidates:
+        return (candidates[0], "exact") if len(candidates) == 1 else (None, "ambiguous")
+    alias = vendor_name_key(name)
+    candidates = [vendor_id for vendor_id, label in vendors if alias and vendor_name_key(label) == alias]
+    if len(candidates) == 1:
+        return candidates[0], "alias"
+    return None, "ambiguous" if candidates else "missing"
 
 def list_vendors() -> List[Vendor]:
     query = """

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import csv
 import io
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from math import isfinite
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..data import crm_repository, order_repository, product_repository
-from ..models.order_models import CRMContact, Order, Product
+from ..data import crm_repository, material_repository, order_repository, product_repository, vendor_repository
+from ..models.order_models import CRMContact, Material, Order, Product, Vendor
 
 
 @dataclass
@@ -242,6 +243,8 @@ def auto_map_columns(
         label = field_def.get("label", "").lower().strip()
         if label:
             field_lookup[label] = field_name
+        for alias in field_def.get("aliases", ()):
+            field_lookup[alias] = field_name
     
     used_fields: set = set()
     
@@ -298,6 +301,10 @@ def _parse_date(value: str) -> Optional[date]:
     """Parse a date string into a date object."""
     if not value or value.lower() in ("none", "null", ""):
         return None
+    try:
+        return datetime.fromisoformat(value).date()
+    except ValueError:
+        pass
     
     # Try common date formats
     formats = [
@@ -676,6 +683,119 @@ def import_customers(
     return ImportResult(not errors, imported, skipped, len(errors), errors=errors, warnings=warnings)
 
 
+MATERIAL_FIELDS = {
+    "sku": {"label": "SKU", "required": True},
+    "name": {"label": "Material Name", "required": True},
+    "category": {"label": "Category"},
+    "description": {"label": "Description"},
+    "unit_of_measure": {"label": "Unit of Measure"},
+    "quantity_on_hand": {"label": "Quantity on Hand", "type": "number"},
+    "reorder_point": {"label": "Reorder Point", "type": "number"},
+    "cost_per_unit": {"label": "Cost per Unit", "type": "number"},
+    "vendor_name": {"label": "Preferred Vendor", "aliases": ("vendor", "preferred vendor name", "supplier", "supplier name")},
+    "notes": {"label": "Notes"},
+}
+
+
+def import_materials(file_path: str, mappings: List[ColumnMapping], skip_duplicates: bool = True) -> ImportResult:
+    existing = {item.sku.casefold(): item for item in material_repository.list_materials(include_archived=True)}
+    vendors = [(vendor.id, vendor.name) for vendor in vendor_repository.list_vendors()]
+    imported = skipped = 0
+    errors, warnings = [], []
+    for line, row in enumerate(_read_all_rows(file_path), start=2):
+        if not any(cell.strip() for cell in row):
+            continue
+        values = {mapping.target_field: row[mapping.source_column].strip() if mapping.source_column < len(row) else ""
+                  for mapping in mappings}
+        try:
+            sku, name = values.get("sku", "").upper(), values.get("name", "")
+            if not sku or not name:
+                raise ValueError("Material SKU and name are required.")
+            previous = existing.get(sku.casefold())
+            if previous and skip_duplicates:
+                skipped += 1
+                warnings.append(f"Row {line}: Material {sku} already exists.")
+                continue
+            material = previous or Material(None, sku, name)
+            changes = {"name": name}
+            for field, value in values.items():
+                if field in {"sku", "name", "vendor_name"}:
+                    continue
+                if MATERIAL_FIELDS[field].get("type") == "number":
+                    if not value:
+                        continue
+                    number = float(value.removeprefix("$").replace(",", ""))
+                    if not isfinite(number) or number < 0:
+                        raise ValueError(f"{MATERIAL_FIELDS[field]['label']} must be a nonnegative number.")
+                    changes[field] = number
+                else:
+                    changes[field] = value
+            vendor_name = values.get("vendor_name", "")
+            if vendor_name and material.vendor_id is None:
+                vendor_id, match = vendor_repository.resolve_vendor_name(vendor_name, vendors)
+                if vendor_id is not None:
+                    changes["vendor_id"] = vendor_id
+                else:
+                    warnings.append(f"Row {line}: Preferred vendor '{vendor_name}' is {match}.")
+            updated = replace(material, **changes)
+            updated.id = material_repository.save_material(updated)
+            existing[sku.casefold()] = updated
+            imported += 1
+        except ValueError as exc:
+            errors.append(f"Row {line}: {exc}")
+    return ImportResult(not errors, imported, skipped, len(errors), errors, warnings)
+
+
+VENDOR_FIELDS = {
+    "name": {"label": "Vendor Name", "required": True, "aliases": ("vendor", "supplier", "supplier name")},
+    "contact_name": {"label": "Contact Name", "aliases": ("contact",)},
+    "email": {"label": "Email", "aliases": ("email address",)},
+    "phone": {"label": "Phone", "aliases": ("phone number", "telephone")},
+    "website": {"label": "Website", "aliases": ("website url", "url")},
+    "account_number": {"label": "Account Number"},
+    "preferred_payment_method": {"label": "Preferred Payment Method"},
+    "notes": {"label": "Notes"},
+}
+
+
+def import_vendors(file_path: str, mappings: List[ColumnMapping], _skip_duplicates: bool = True) -> ImportResult:
+    existing = {vendor.id: vendor for vendor in vendor_repository.list_vendors()}
+    names = [(vendor.id, vendor.name) for vendor in existing.values()]
+    imported = skipped = 0
+    errors, warnings = [], []
+    for line, row in enumerate(_read_all_rows(file_path), start=2):
+        if not any(cell.strip() for cell in row):
+            continue
+        values = {
+            mapping.target_field: row[mapping.source_column].strip() if mapping.source_column < len(row) else ""
+            for mapping in mappings
+        }
+        name = values.pop("name", "")
+        if not name:
+            errors.append(f"Row {line}: Vendor name is required.")
+            continue
+        vendor_id, match = vendor_repository.resolve_vendor_name(name, names)
+        if match == "ambiguous":
+            skipped += 1
+            warnings.append(f"Row {line}: Multiple vendors match '{name}'. Verify the name before importing.")
+            continue
+        previous = existing.get(vendor_id)
+        changes = {
+            field: value for field, value in values.items()
+            if value and (previous is None or not getattr(previous, field).strip())
+        }
+        if previous is not None and not changes:
+            skipped += 1
+            continue
+        vendor = replace(previous, **changes) if previous else Vendor(None, name, **changes)
+        vendor.id = vendor_repository.save_vendor(vendor)
+        existing[vendor.id] = vendor
+        if previous is None:
+            names.append((vendor.id, vendor.name))
+        imported += 1
+    return ImportResult(not errors, imported, skipped, len(errors), errors, warnings)
+
+
 def get_field_definitions(import_type: str) -> Dict[str, Dict[str, Any]]:
     """Get field definitions for an import type."""
     if import_type == "products":
@@ -684,5 +804,9 @@ def get_field_definitions(import_type: str) -> Dict[str, Dict[str, Any]]:
         return ORDER_FIELDS
     elif import_type == "customers":
         return CUSTOMER_FIELDS
+    elif import_type == "materials":
+        return MATERIAL_FIELDS
+    elif import_type == "vendors":
+        return VENDOR_FIELDS
     else:
         return {}

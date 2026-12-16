@@ -1,6 +1,6 @@
 # HustleNest
 
-Version: **v4.3.4**
+Version: **v4.4.0**
 
 HustleNest is a local-first business workspace with a browser interface and a Python backend. It brings orders, customers, inventory, vendors, finance, reports, documents, and settings into one smooth workflow while keeping business data in a local SQLite database.
 
@@ -167,10 +167,10 @@ Browser Settings now includes local database backup configuration, automatic
 daily or weekly snapshots while the backend is running, retention limits,
 manual backup/download, and guarded restore. Restores validate SQLite health,
 create a safety snapshot, and require the full backup filename to be typed.
-The browser can also preview and import CSV or XLSX files for products, orders,
-and customers. Column mapping is editable before saving, required fields are
-checked, duplicates can be skipped or updated, and unmapped existing data is
-preserved during updates. The desktop wizard remains available as a fallback.
+Preview and import CSV or XLSX files from Expenses & Cost, Orders, Products,
+Materials, Customers, and Vendors. Review expense vendor and category assignments
+before saving. Vendor imports fill blank details on matching records. Books & banking
+previews bank statement CSVs and imports them for matching and reconciliation.
 Appearance settings now persist light or dark mode across browser sessions and
 support managed business-logo upload, replacement, and removal. The selected
 business identity appears in browser navigation, while the desktop dashboard's

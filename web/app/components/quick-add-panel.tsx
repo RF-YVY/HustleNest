@@ -1,7 +1,7 @@
 "use client";
 
 import { Boxes, CircleAlert, Factory, Package, Plus, ReceiptText, Repeat2, Trash2, UserRound, X } from "lucide-react";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { bridgeUrl, type MaterialOption, type VendorOption } from "../lib/hustlenest";
 
 export type QuickAddType = "customer" | "product" | "material" | "vendor" | "expense" | "recurring" | "loss";
@@ -33,6 +33,7 @@ export function QuickAddPanel({ initialType = "customer", editRecord, vendors, m
   const [type, setType] = useState<QuickAddType>(editRecord?.type ?? initialType);
   const [values, setValues] = useState<Record<string, string>>(() => ({ ...initialValues(editRecord?.type ?? initialType), ...(editRecord?.values ?? {}) }));
   const [saving, setSaving] = useState(false);
+  const [categoryWorking, setCategoryWorking] = useState(false);
   const [error, setError] = useState("");
   const [deleteArmed, setDeleteArmed] = useState(false);
   const set = (field: string, value: string) => setValues((current) => ({ ...current, [field]: value }));
@@ -44,6 +45,7 @@ export function QuickAddPanel({ initialType = "customer", editRecord, vendors, m
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving || categoryWorking) return;
     setSaving(true);
     setError("");
     try {
@@ -80,7 +82,7 @@ export function QuickAddPanel({ initialType = "customer", editRecord, vendors, m
     <div className="composer-backdrop quick-add-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <aside className="quick-add-panel" role="dialog" aria-modal="true" aria-labelledby="quick-add-title">
         <div className="quick-add-heading"><div><span>{editRecord ? "Update record" : "Keep work moving"}</span><h2 id="quick-add-title">{editRecord ? `Edit ${type}` : "Quick add"}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close record form"><X size={20} /></button></div>
-        {!editRecord ? <div className="quick-add-types" aria-label="Record type">{choices.map(({ id, label, icon: Icon }) => <button type="button" className={type === id ? "active" : ""} onClick={() => switchType(id)} key={id}><Icon size={17} /><span>{label}</span></button>)}</div> : <div className="quick-add-edit-type">Changes save to the same local record and appear everywhere it is used.</div>}
+        {!editRecord ? <div className="quick-add-types" aria-label="Record type">{choices.map(({ id, label, icon: Icon }) => <button type="button" disabled={saving || categoryWorking} className={type === id ? "active" : ""} onClick={() => switchType(id)} key={id}><Icon size={17} /><span>{label}</span></button>)}</div> : <div className="quick-add-edit-type">Changes save to the same local record and appear everywhere it is used.</div>}
         <form className="quick-add-form" onSubmit={submit}>
           {type === "customer" ? <>
             <label><span>Customer name *</span><input autoFocus value={values.name} onChange={(event) => set("name", event.target.value)} required /></label>
@@ -118,18 +120,137 @@ export function QuickAddPanel({ initialType = "customer", editRecord, vendors, m
             <label className="setting-check"><input type="checkbox" checked={values.auto_record === "true"} onChange={(event) => set("auto_record", String(event.target.checked))} /><span>Automatically record when due</span></label>
           </> : null}
           {type === "expense" || type === "loss" ? <>
-            <div className="quick-form-pair"><label><span>Category *</span><input autoFocus value={values.category} onChange={(event) => set("category", event.target.value)} required placeholder={type === "expense" ? "Supplies, shipping…" : "Damage, waste…"} /></label><label><span>Amount *</span><input type="number" min="0.01" step="0.01" value={values.amount} onChange={(event) => set("amount", event.target.value)} required /></label></div>
+            <div className="quick-form-pair">
+              {type === "expense"
+                ? <ExpenseCategoryField value={values.category} onChange={(value) => set("category", value)} disabled={saving || categoryWorking} onBusy={setCategoryWorking} />
+                : <label><span>Category *</span><input autoFocus value={values.category} onChange={(event) => set("category", event.target.value)} required placeholder="Damage, waste…" /></label>}
+              <label><span>Amount *</span><input type="number" min="0.01" step="0.01" value={values.amount} onChange={(event) => set("amount", event.target.value)} required /></label>
+            </div>
+            {type === "expense" && !editRecord && <ExpenseAmountLookup key={values.amount} amount={values.amount} disabled={saving} />}
             <label><span>Date *</span><input type="date" value={values.date} onChange={(event) => set("date", event.target.value)} required /></label>
             <label><span>Description</span><input value={values.description} onChange={(event) => set("description", event.target.value)} /></label>
             {type === "expense" ? <><VendorField vendors={vendors} value={values.vendor_id} onChange={(value) => set("vendor_id", value)} /><MaterialField materials={materials} value={values.material_id} onChange={(value) => set("material_id", value)} /><label><span>Payment method</span><input value={values.payment_method} onChange={(event) => set("payment_method", event.target.value)} /></label></> : null}
           </> : null}
           <label><span>Notes</span><textarea rows={3} value={values.notes ?? ""} onChange={(event) => set("notes", event.target.value)} /></label>
           {error ? <p className="quick-add-error" role="alert">{error}</p> : null}
-          <div className="quick-add-actions">{editRecord ? (!deleteArmed ? <button type="button" className="danger-text-button" onClick={() => setDeleteArmed(true)}><Trash2 size={14} /> {type === "product" ? "Move to trash" : "Delete"}</button> : <button type="button" className="danger-button" onClick={() => void deleteRecord()} disabled={saving}>Confirm {type === "product" ? "move" : "delete"}</button>) : null}<span /><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}>{saving ? "Saving…" : editRecord ? "Save changes" : `Save ${type}`}</button></div>
+          <div className="quick-add-actions">{editRecord ? (!deleteArmed ? <button type="button" className="danger-text-button" onClick={() => setDeleteArmed(true)}><Trash2 size={14} /> {type === "product" ? "Move to trash" : "Delete"}</button> : <button type="button" className="danger-button" onClick={() => void deleteRecord()} disabled={saving || categoryWorking}>Confirm {type === "product" ? "move" : "delete"}</button>) : null}<span /><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving || categoryWorking}>{saving ? "Saving…" : editRecord ? "Save changes" : `Save ${type}`}</button></div>
         </form>
       </aside>
     </div>
   );
+}
+
+function ExpenseAmountLookup({ amount, disabled }: { amount: string; disabled: boolean }) {
+  type Match = { id: number; date: string; category: string; description: string; vendor: string };
+  const [result, setResult] = useState<{ matches: Match[]; has_more: boolean } | null>(null);
+  const [error, setError] = useState("");
+  const [searching, setSearching] = useState(false);
+
+  const search = async () => {
+    setSearching(true);
+    setError("");
+    setResult(null);
+    try {
+      const query = new URLSearchParams({ amount });
+      const response = await fetch(`${bridgeUrl}/api/expenses/amount-search?${query}`);
+      const payload = await response.json();
+      if (!response.ok || !payload.ok) throw new Error(payload.error?.message || "Expense search failed.");
+      setResult(payload.data);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Expense search failed.");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  return <div className="expense-amount-lookup">
+    <button type="button" className="secondary-button" disabled={disabled || searching || !amount || Number(amount) <= 0}
+      onClick={() => void search()}>{searching ? "Searching…" : "Find expenses with this amount"}</button>
+    {error && <p className="quick-add-error" role="alert">{error}</p>}
+    {result && <>
+      <p role="status">{result.matches.length
+        ? `${result.matches.length}${result.has_more ? "+" : ""} matching expenses for $${Number(amount).toFixed(2)}`
+        : `No expenses found for $${Number(amount).toFixed(2)}.`}</p>
+      {result.matches.length > 0 && <ul>{result.matches.map((match) => <li key={match.id}>
+        <strong>{match.date} · {match.category}</strong>
+        {match.vendor && <span>{match.vendor}</span>}
+        {match.description && <span>{match.description}</span>}
+      </li>)}</ul>}
+    </>}
+  </div>;
+}
+
+async function expenseCategories(method: "GET" | "PUT" | "DELETE", category?: string, signal?: AbortSignal) {
+  const response = await fetch(`${bridgeUrl}/api/expense-categories`, {
+    method, signal,
+    ...(category === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category }) }),
+  });
+  const payload = await response.json() as { ok: boolean; data?: { categories: string[] }; error?: { message: string } };
+  if (!response.ok || !payload.ok || !payload.data) {
+    throw new Error(payload.error?.message || "Could not update expense categories.");
+  }
+  return payload.data.categories;
+}
+
+function ExpenseCategoryField({ value, onChange, disabled, onBusy }: { value: string; onChange: (value: string) => void; disabled: boolean; onBusy: (busy: boolean) => void }) {
+  const [categories, setCategories] = useState<string[]>([]);
+  const [manual, setManual] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    expenseCategories("GET", undefined, controller.signal)
+      .then(setCategories)
+      .catch(() => {
+        if (!controller.signal.aborted) setError("Could not load saved categories. You can still enter a category.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const selected = categories.indexOf(value);
+  const entering = manual || (Boolean(value) && selected < 0);
+  const updateList = async (method: "PUT" | "DELETE") => {
+    onBusy(true);
+    setError("");
+    try {
+      const category = value.trim();
+      const updated = await expenseCategories(method, category);
+      setCategories(updated);
+      onChange(method === "PUT" ? category : "");
+      setManual(false);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not update expense categories.");
+    } finally {
+      onBusy(false);
+    }
+  };
+
+  return <div className="expense-category-field">
+    <label><span>Category *</span>
+      <select value={entering ? "new" : selected < 0 ? "" : String(selected)} disabled={disabled}
+        onChange={(event) => {
+          const next = event.target.value;
+          setManual(next === "new");
+          onChange(next && next !== "new" ? categories[Number(next)] : "");
+        }} required>
+        <option value="">{loading ? "Loading categories…" : "Choose a category…"}</option>
+        {categories.map((category, index) => <option value={index} key={category}>{category}</option>)}
+        <option value="new">Type a category…</option>
+      </select>
+    </label>
+    {entering ? <>
+      <label><span>Category name</span><input autoFocus required maxLength={120} value={value}
+        disabled={disabled} onChange={(event) => onChange(event.target.value)} placeholder="Supplies, shipping…" /></label>
+      <button type="button" className="secondary-button" disabled={disabled || loading || !value.trim()}
+        onClick={() => void updateList("PUT")}><Plus size={14} /> Add to list</button>
+    </> : selected >= 0 ? <button type="button" className="danger-text-button" disabled={disabled}
+      onClick={() => void updateList("DELETE")}><Trash2 size={14} /> Remove from list</button> : null}
+    {error && <p className="quick-add-error" role="alert">{error}</p>}
+  </div>;
 }
 
 function VendorField({ vendors, value, onChange }: { vendors: VendorOption[]; value: string; onChange: (value: string) => void }) {

@@ -1782,6 +1782,182 @@ class OrdersBridgeTests(unittest.TestCase):
             self.application.dispatch("POST", "/api/imports/execute", {"import_type": "products", "file": product_file, "mappings": [{"source_column": 0, "target_field": "sku"}]})
         self.assertEqual(missing.exception.code, "validation_failed")
 
+    def test_quick_add_expense_amount_search(self):
+        vendor = vendor_repository.save_vendor(Vendor(id=None, name="Paper Supplier"))
+        for amount in (24.50, 24.51):
+            expense_repository.save_expense(Expense(
+                None, "Supplies", amount, date(2026, 6, 10), "Receipt 123", vendor_id=vendor,
+            ))
+        _, result = self.application.dispatch("GET", "/api/expenses/amount-search?amount=24.50")
+        self.assertFalse(result["has_more"])
+        self.assertEqual(len(result["matches"]), 1)
+        match = result["matches"][0]
+        self.assertEqual((match["date"], match["vendor"], match["description"]),
+                         ("2026-06-10", "Paper Supplier", "Receipt 123"))
+        with self.assertRaises(BridgeError):
+            self.application.dispatch("GET", "/api/expenses/amount-search?amount=24.501")
+
+    def test_quick_add_expense_category_choices(self):
+        path = "/api/expense-categories"
+        expense = {"type": "expense", "values": {"category": "Packaging", "amount": "12.50", "date": "2026-06-10"}}
+        _, created = self.application.dispatch("POST", "/api/quick-add", expense)
+        _, choices = self.application.dispatch("GET", path)
+        self.assertIn("Packaging", choices["categories"])
+        _, choices = self.application.dispatch("PUT", path, {"category": " Freight "})
+        self.assertIn("Freight", choices["categories"])
+        self.application.dispatch("DELETE", path, {"category": "packaging"})
+        _, choices = self.application.dispatch("GET", path)
+        self.assertNotIn("Packaging", choices["categories"])
+        self.assertEqual(expense_repository.get_expense(created["id"]).category, "Packaging")
+        _, choices = self.application.dispatch("PUT", path, {"category": "Packaging"})
+        self.assertEqual(choices["categories"].count("Packaging"), 1)
+        self.application.dispatch("DELETE", path, {"category": "Freight"})
+        _, choices = self.application.dispatch("GET", path)
+        self.assertNotIn("Freight", choices["categories"])
+
+    def test_expense_import_review_matches_saved_group_corrections(self):
+        vinyl = vendor_repository.save_vendor(Vendor(id=None, name="The Vinyl Hippie LLC"))
+        other = vendor_repository.save_vendor(Vendor(id=None, name="Other Vendor"))
+        lone_star = vendor_repository.save_vendor(Vendor(id=None, name="(LSA) Lone Star Adhesive"))
+        content = (
+            "Date,Amount,Merchant,Category\n2026-12-01,3,VINYL SHOP,Printing\n"
+            "2026-12-02,4,Vinyl Shop,Printing\n2026-12-03,5,Other Vendor,Shipping\n"
+            "2026-12-04,6,,\n"
+            "2026-12-05,7,Other Vendor,\n"
+            "2026-12-06,8,Lone Star Adhesive,General\n"
+        )
+        payload = {"import_type": "expenses", "file": {
+            "name": "Vinyl_Hippie_Purchase_Report.csv",
+            "content_base64": base64.b64encode(content.encode()).decode(),
+        }}
+        _, preview = self.application.dispatch("POST", "/api/imports/preview", payload)
+        self.assertEqual(preview["default_vendor"], vinyl)
+        payload.update(
+            default_vendor=vinyl, default_category="General",
+            vendor_groups={"vinyl shop": vinyl}, category_groups={"printing": "Supplies"},
+            vendor_categories={"other vendor": "Freight"},
+            row_categories={"3": "Equipment"},
+            mappings=[
+                {"source_column": column["index"], "target_field": column["suggested_field"]}
+                for column in preview["columns"] if column["suggested_field"]
+            ],
+        )
+        _, review = self.application.dispatch("POST", "/api/imports/review", payload)
+        expected = [(vinyl, "Supplies"), (vinyl, "Equipment"), (other, "Shipping"), (vinyl, "General"), (other, "Freight"), (lone_star, "General")]
+        self.assertEqual([(row["vendor_id"], row["category"]) for row in review["rows"]], expected)
+        self.assertEqual(review["rows"][-1]["vendor_match"], "similar")
+        _, corrected = self.application.dispatch("POST", "/api/imports/review", {
+            **payload, "vendor_groups": {**payload["vendor_groups"], "lone star adhesive": other},
+        })
+        self.assertEqual(corrected["rows"][-1]["vendor_id"], other)
+        self.assertEqual(corrected["rows"][-1]["vendor_match"], "manual")
+        _, result = self.application.dispatch("POST", "/api/imports/execute", payload)
+        self.assertEqual(result["imported_count"], 6)
+        imported = sorted(
+            (row for row in expense_repository.list_expenses() if row.category in {"Supplies", "Equipment", "Shipping", "General", "Freight"}),
+            key=lambda row: row.expense_date,
+        )
+        self.assertEqual([(row.vendor_id, row.category) for row in imported], expected)
+
+    def test_vendor_import_fills_blank_fields_without_creating_an_alias_duplicate(self):
+        existing = vendor_repository.save_vendor(Vendor(None, "(LSA) Lone Star Adhesive", phone="555-0100"))
+        content = b"name,contact_name,email,phone,website,notes\nLone Star Adhesive,Sales,sales@example.com,555-9999,,\nNew Supplier,,,,,\n"
+        payload = {"import_type": "vendors", "file": {
+            "name": "vendors.csv", "content_base64": base64.b64encode(content).decode(),
+        }}
+        _, preview = self.application.dispatch("POST", "/api/imports/preview", payload)
+        payload["mappings"] = [
+            {"source_column": column["index"], "target_field": column["suggested_field"]}
+            for column in preview["columns"] if column["suggested_field"]
+        ]
+        _, result = self.application.dispatch("POST", "/api/imports/execute", payload)
+        self.assertEqual(result["imported_count"], 2)
+        vendor = vendor_repository.get_vendor(existing)
+        self.assertEqual((vendor.name, vendor.contact_name, vendor.email, vendor.phone),
+                         ("(LSA) Lone Star Adhesive", "Sales", "sales@example.com", "555-0100"))
+        self.assertEqual(sum(vendor.name == "Lone Star Adhesive" for vendor in vendor_repository.list_vendors()), 0)
+        _, retry = self.application.dispatch("POST", "/api/imports/execute", payload)
+        self.assertEqual((retry["imported_count"], retry["skipped_count"]), (0, 2))
+
+    def test_material_import_previews_saves_and_skips_existing_sku(self):
+        vendor = vendor_repository.save_vendor(Vendor(id=None, name="(LSA) Lone Star Adhesive"))
+        vendor_repository.save_vendor(Vendor(id=None, name="Other Supplier"))
+        content = b"SKU,Material Name,Quantity on Hand,Cost per Unit,vendor_name\nMAT-CSV,Adhesive sheet,12.5,2.75,Lone Star Adhesive\n"
+        payload = {"import_type": "materials", "file": {
+            "name": "materials.csv", "content_base64": base64.b64encode(content).decode(),
+        }}
+        _, preview = self.application.dispatch("POST", "/api/imports/preview", payload)
+        self.assertEqual(preview["columns"][-1]["suggested_field"], "vendor_name")
+        payload["mappings"] = [
+            {"source_column": column["index"], "target_field": column["suggested_field"]}
+            for column in preview["columns"] if column["suggested_field"]
+        ]
+        _, first = self.application.dispatch("POST", "/api/imports/execute", payload)
+        _, retry = self.application.dispatch("POST", "/api/imports/execute", payload)
+        self.assertEqual((first["imported_count"], retry["skipped_count"]), (1, 1))
+        material = next(item for item in material_repository.list_materials() if item.sku == "MAT-CSV")
+        self.assertEqual((material.name, material.quantity_on_hand, material.cost_per_unit), ("Adhesive sheet", 12.5, 2.75))
+        self.assertEqual(material.vendor_id, vendor)
+        payload["file"]["content_base64"] = base64.b64encode(content.replace(b"Lone Star Adhesive", b"Other Supplier")).decode()
+        self.application.dispatch("POST", "/api/imports/execute", {**payload, "skip_duplicates": False})
+        self.assertEqual(material_repository.get_material(material.id).vendor_id, vendor)
+
+    def test_finance_import_and_duplicate_review(self):
+        content = (
+            "Purchase report\n\nSale date (CT),Order #,Items: DTF Gang Sheet Builder,Subtotal,Tax,Order total\n"
+            "2026-06-10,101,Sheet,10.00,0.70,$10.70\n"
+            "2026-06-10,102,Sheet,10.00,0.70,$10.70\n"
+            "2026-06-11,103,Sheet,10.00,0.70,invalid\n"
+            "TOTAL,,,,,21.40\n"
+        )
+        file = {"name": "purchases.csv", "content_base64": base64.b64encode(content.encode()).decode()}
+        for import_type, kind in (("expenses", "expense"), ("losses", "loss")):
+            payload = {"import_type": import_type, "file": file}
+            _, preview = self.application.dispatch("POST", "/api/imports/preview", payload)
+            self.assertEqual(preview["columns"][5]["suggested_field"], "amount")
+            self.assertEqual(len(preview["preview_rows"]), 3)
+            payload["mappings"] = [
+                {"source_column": column["index"], "target_field": column["suggested_field"]}
+                for column in preview["columns"] if column["suggested_field"]
+            ]
+            payload["default_category"] = "Supplies"
+            _, result = self.application.dispatch("POST", "/api/imports/execute", payload)
+            self.assertEqual((result["imported_count"], result["error_count"]), (2, 1))
+            self.assertTrue(result["errors"][0].startswith("Row 6:"))
+            _, retry = self.application.dispatch("POST", "/api/imports/execute", payload)
+            self.assertEqual((retry["imported_count"], retry["skipped_count"]), (0, 2))
+
+            _, scan = self.application.dispatch("POST", "/api/duplicates/scan", {"type": kind})
+            pair, = scan["pairs"]
+            self.assertEqual([row["label"] for row in pair["records"]], ["Supplies", "Supplies"])
+            self.assertEqual([row["amount"] for row in pair["records"]], [10.70, 10.70])
+            resolution = {"type": kind, "fingerprint": pair["fingerprint"]}
+            if kind == "expense":
+                self.application.dispatch("POST", "/api/duplicates/resolve", {**resolution, "action": "keep"})
+                self.assertTrue(all(expense_repository.get_expense(row["id"]) for row in pair["records"]))
+            else:
+                record_id = pair["records"][1]["id"]
+                self.application.dispatch("POST", "/api/duplicates/resolve", {**resolution, "action": "remove", "record_id": record_id})
+                self.assertIsNone(loss_repository.get_loss(record_id))
+            _, scan = self.application.dispatch("POST", "/api/duplicates/scan", {"type": kind})
+            self.assertEqual(scan["pairs"], [])
+
+    def test_duplicate_review_moves_selected_order_to_trash(self):
+        original = order_repository.fetch_order(self.order_id)
+        duplicate_id = order_repository.insert_order(Order(
+            order_number=original.order_number.lower().replace("-", ""),
+            customer_name=original.customer_name, customer_address=original.customer_address,
+            order_date=original.order_date, status=original.status, items=original.items,
+        ))
+        _, scan = self.application.dispatch("POST", "/api/duplicates/scan", {"type": "order"})
+        pair, = scan["pairs"]
+        self.application.dispatch("POST", "/api/duplicates/resolve", {
+            "type": "order", "fingerprint": pair["fingerprint"], "action": "remove", "record_id": duplicate_id,
+        })
+        self.assertEqual([item.id for item in soft_delete_service.list_deleted_orders()], [duplicate_id])
+        _, scan = self.application.dispatch("POST", "/api/duplicates/scan", {"type": "order"})
+        self.assertEqual(scan["pairs"], [])
+
     def test_browser_launcher_honors_system_and_manual_modes(self) -> None:
         settings_repository.set_settings({"browser_launch_mode": "system", "browser_id": "system"})
         with patch("hustlenest.browser_launcher.webbrowser.open", return_value=True) as opener:
