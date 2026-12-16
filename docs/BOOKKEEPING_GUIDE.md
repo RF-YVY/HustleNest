@@ -36,9 +36,11 @@ Journal entries are immutable. Use **Correct with reversal** and an open correct
 
 Estimated owner time may be useful for pricing but is not a wage deduction paid to yourself as a sole proprietor. Enter actual accountant-approved costs in the books.
 
-## 3. Match bank/card statements
+## 3. Import and match bank or card statements
 
-Download the CSV template. The required columns are `date,description,amount,reference`. Use YYYY-MM-DD dates, signed amounts and a unique bank reference for every row. Deposits are positive, spending negative; credit-card purchases negative, repayments positive.
+Open **Books & banking → Import & match statements**, select the account, and choose the CSV. Review the preview before importing. The template uses `date,description,amount,reference`. The importer also recognizes common headers such as Posting Date, Memo, and Transaction ID. It accepts YYYY-MM-DD or MM/DD/YYYY dates and either a signed Amount column or separate Debit and Credit columns. Each row needs a unique bank reference or transaction ID.
+
+Check that deposits and card repayments are positive and spending and card purchases are negative. If the bank uses the opposite signs in a single Amount column, use **Reverse signs in a single Amount column** and review the updated preview. A repeat import skips references already saved for the same account. Changed dates or amounts for an existing reference require review.
 
 Importing statement rows does not create income or expenses. Match each row to an existing posting with the exact account and amount. A receipt with withheld fees matches the net bank deposit. Record the receipt/fee split before matching.
 
